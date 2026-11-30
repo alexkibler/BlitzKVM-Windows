@@ -17,9 +17,11 @@ records the continuation entry point; GitHub issues are the authoritative work l
 
 ## Current verified result
 
-The unmodified Go engine builds for Windows x64 with cgo disabled. This proves
-compilation only. No Windows app, IPC harness, decoder or input implementation
-exists yet, and no emulator or real-device connection has been tested.
+The unmodified Go engine builds for Windows x64 with cgo disabled. The .NET 10
+solution, supervised IPC wrapper, console harness and initial Windows video/input
+application are implemented. Core tests, emulator connection/input and helper crash
+recovery have run. Real-device H.264 D3D11VA decode and D3D11 presentation have run;
+broader MVP acceptance remains in progress. See the roadmap for current evidence.
 
 Engine source is pinned as a submodule at `third_party/blitzkvm`, revision
 `a465c655e9186caf36d02c4ce36cb4f5e12ee7e5`. No engine patch is required.
@@ -42,17 +44,77 @@ $env:CGO_ENABLED = '0'
 go -C third_party/blitzkvm build -o ../../artifacts/engine/blitzkvm-engine.exe ./cmd/blitzkvm-engine
 ```
 
-The app build/output-copy scripts, .NET projects and FFmpeg native ABI selection
-are tracked in [issue #4](https://github.com/alexkibler/BlitzKVM-Windows/issues/4).
-They are not available yet. FFmpeg DLL download and build/run instructions must be
-completed there once FFmpeg.AutoGen is pinned; arbitrary DLL versions cannot be mixed.
+## Build and run the Windows app
+
+```powershell
+cd windows
+dotnet build BlitzKvm.sln
+cd ..
+./scripts/build-engine.ps1
+./scripts/prepare-native.ps1
+dotnet ./windows/BlitzKvm.App/bin/Debug/net10.0-windows/BlitzKvm.App.dll
+```
+
+If a newer SDK is installed outside PATH, invoke that SDK's `dotnet` executable.
+`windows/global.json` selects .NET 10. Go can be selected with `build-engine.ps1 -Go <path>`.
+On Linux/macOS, `sh scripts/build-engine.sh` cross-compiles the Windows helper.
+The output folder can be overridden in either script.
+
+FFmpeg.AutoGen is pinned to **8.1.0**, Vortice bindings to **3.8.3**. Obtain shared
+x64 **FFmpeg 8.1** from [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases).
+The tested LGPL shared archive is `ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip`, SHA-256
+`7f94eabdb39b346b705bd10a1f72c4327a7c7c026cbd5c20a2b0f019a30b5f59`.
+`prepare-native.ps1` downloads and verifies that exact content, copies DLLs and
+the supplied LGPL license to the output folder. Its download URL is mutable: if
+the hash changes, it deliberately fails. Use `-Archive <path>` with the tested
+archive, or review a new build and update the pin explicitly. Do not bypass the hash.
+Required ABI: avcodec-62.dll, avutil-60.dll and swscale-9.dll, plus their DLL
+dependencies from the same shared distribution. The runtime validates major ABIs.
+No FFmpeg native binaries are committed. See THIRD_PARTY_NOTICES before distribution.
+
+For a direct development connection, pass `--address http://192.168.1.40`.
+The password can be supplied through `BLITZKVM_PASSWORD` (never a command-line
+argument); otherwise the app prompts on authentication failure. CLI connections
+are temporary and do not persist a device or password. Saved devices use APPDATA
+JSON and Windows Credential Manager. `--view-only` disables input and device
+quality changes. `--no-quality` permits input without applying stream quality settings.
+`--software` forces software video decode; `--h264` offers only H.264 for the emulator.
+`BLITZKVM_ENGINE` and `BLITZKVM_FFMPEG` override helper/native library locations.
+
+Click inside video to capture; press/release Ctrl+Alt alone to release. The device
+editor offers alternative release gestures. Focus loss and local menus release capture.
+Ctrl+Alt+Del is sent from Session, since Windows reserves the physical sequence.
+Latency displayed is engine receipt to presentation, not end-to-end input latency.
+Hardware decode currently downloads NV12 to CPU memory before GPU texture upload;
+it does not claim zero-copy presentation. Decode backlog is bounded to four units
+and recovery skips to a requested keyframe.
+
+## Tests and emulator harness
+
+```powershell
+dotnet test windows/BlitzKvm.Core.Tests/BlitzKvm.Core.Tests.csproj
+dotnet run --project windows/BlitzKvm.Harness -- --engine artifacts/engine/blitzkvm-engine.exe --h264 --seconds 15
+```
+
+In Linux/WSL, run `go run ./test/emulator-serve` from the engine submodule. For
+input logs use `go run ./test/emulator-serve serve --log-inputs`. (Flags belong to
+the `serve` subcommand, even though running with no subcommand also starts it.)
+`--crash-test` kills only the harness's helper and verifies reconnection. Harness
+input checks require explicit `--emulator-input` and a loopback address on port 8080.
+
+Windows-to-WSL testing must use the WSL virtual IPv4 address, with the emulator
+bound to that specific address using `serve --listen <WSL-IP>:8080`; Windows localhost
+TCP forwarding does not forward WebRTC UDP loopback. The upstream engine deliberately
+restricts ICE to loopback for localhost URLs. Do not change firewall rules to work
+around this. Run the input harness inside WSL against loopback, or use a same-host
+Linux emulator and helper. The portable tests run on Linux too.
 
 ## Development safety
 
 Develop against the emulator at `http://127.0.0.1:8080`, not a real JetKVM attached
 to the workstation running this client. Never send input before the engine reports
 `connected`. Real-device input/settings/reboot must never target this workstation.
-No real device was contacted during initial setup.
+Real-device tests require a target other than the workstation running the client.
 
 ## Licenses
 
