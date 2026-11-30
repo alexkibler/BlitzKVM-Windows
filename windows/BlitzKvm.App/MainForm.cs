@@ -33,7 +33,10 @@ internal sealed class MainForm : Form
     private readonly Stopwatch watch = Stopwatch.StartNew();
     private List<Device> devices = [];
     private Device? device;
-    private bool persistDevice, connecting, closing, cursorHidden, fullRange;
+    private bool persistDevice, connecting, closing, fullRange;
+    private readonly PointerMotion pointerMotion;
+    private readonly LatencySamples presentationWork = new(), decodedToPresent = new(), receiptToPresent = new();
+    private int renderQueued;
     private string? password;
     private PendingCredential? pendingPassword;
     private EngineProcess? engine;
@@ -71,6 +74,7 @@ internal sealed class MainForm : Form
     public MainForm(string[] args)
     {
         this.args = args;
+        pointerMotion = new((x, y, mask) => engine?.SendInput(Protocol.AbsolutePointer(x, y, mask)));
         AutoScaleMode = AutoScaleMode.Dpi;
         Text = "BlitzKVM Windows"; ClientSize = new(1152, 760); MinimumSize = new(640, 400);
         var menu = new MenuStrip();
@@ -123,7 +127,7 @@ internal sealed class MainForm : Form
         video.MouseWheel += (_, e) => Wheel(e.Delta, false);
         video.HorizontalWheel = delta => Wheel(delta, true);
         Deactivate += (_, _) => ReleaseCapture();
-        timer.Tick += (_, _) => TickVideo();
+        timer.Tick += (_, _) => { pointerMotion.Flush(); TickVideo(); };
         roamTimer.Tick += async (_, _) => await Roam();
         NetworkChange.NetworkAddressChanged += NetworkChanged;
         Shown += async (_, _) => await Initialize();
@@ -143,6 +147,13 @@ internal sealed class MainForm : Form
             int.TryParse(Value("--decode-delay-ms"), out int decodeDelay);
             decoder = new(Value("--ffmpeg") ?? Environment.GetEnvironmentVariable("BLITZKVM_FFMPEG") ?? AppContext.BaseDirectory, !args.Contains("--software"), decodeDelay);
             decoder.KeyframeNeeded += () => { if (engine?.Connected == true) _ = Action(new("requestKeyframe")); };
+            decoder.FrameReady += () =>
+            {
+                // Wake presentation immediately; one pending UI callback is enough
+                // because the decoder retains only its newest completed frame.
+                if (Interlocked.Exchange(ref renderQueued, 1) == 0)
+                    Post(() => { Interlocked.Exchange(ref renderQueued, 0); TickVideo(); });
+            };
             decoder.Diagnostic += message => Post(() => error = message);
             audio = new(args.Contains("--audio-muted"));
             audioEnabled = audioMenu.Checked = args.Contains("--audio"); audio.SetEnabled(audioEnabled);
@@ -203,7 +214,7 @@ internal sealed class MainForm : Form
             var current = new EngineProcess(Value("--engine") ?? Environment.GetEnvironmentVariable("BLITZKVM_ENGINE") ?? Path.Combine(AppContext.BaseDirectory, "blitzkvm-engine.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BlitzKvm", "logs", $"engine-{selected.Id:N}-{windowId:N}.log"), ViewOnly);
             engine = current;
-            keyboard = new(current, () => { buttons = 0; video.Capture = false; RestoreCursor(); });
+            keyboard = new(current, () => { pointerMotion.Reset(); buttons = 0; video.Capture = false; RestoreCursor(); });
             keyboard.InputActivity += () => lastInput = Environment.TickCount64;
             current.VideoReceived += unit =>
             {
@@ -325,7 +336,7 @@ internal sealed class MainForm : Form
     }
     private void ReleaseCapture()
     {
-        keyboard?.Release(); buttons = 0; video.Capture = false; wheelX = wheelY = 0; RestoreCursor();
+        pointerMotion.Reset(); keyboard?.Release(); buttons = 0; video.Capture = false; wheelX = wheelY = 0; RestoreCursor();
     }
     private void ShowTool(Func<EngineProcess, Form> create)
     {
@@ -334,7 +345,7 @@ internal sealed class MainForm : Form
         window.FormClosed += (_, _) => toolWindows.Remove(window);
         window.Show(this);
     }
-    private void RestoreCursor() { if (cursorHidden) { Cursor.Show(); cursorHidden = false; } }
+    private void RestoreCursor() => video.Cursor = Cursors.Default;
     private void NetworkChanged(object? sender, EventArgs e) => Post(() => roaming.NetworkChanged(Environment.TickCount64));
     private async Task Roam()
     {
@@ -370,17 +381,23 @@ internal sealed class MainForm : Form
         }
         if (keyboard?.Captured != true) return;
         lastInput = Environment.TickCount64;
-        if (rect.Contains(e.X, e.Y) && !cursorHidden) { Cursor.Hide(); cursorHidden = true; }
-        if (!rect.Contains(e.X, e.Y)) RestoreCursor();
+        // HDMI video can omit the target's hardware cursor. A native local pointer
+        // stays visible and responds immediately, independently of stream latency.
+        video.Cursor = rect.Contains(e.X, e.Y) ? Cursors.Cross : Cursors.Default;
         byte bit = e.Button switch { MouseButtons.Left => 1, MouseButtons.Right => 2, MouseButtons.Middle => 4, MouseButtons.XButton1 => 8, MouseButtons.XButton2 => 16, _ => 0 };
         if (down) { buttons |= bit; video.Capture = true; keyboard.CancelGesture(); }
         if (up) buttons &= (byte)~bit;
-        if (rect.Absolute(e.X, e.Y) is { } p) engine.SendInput(Protocol.AbsolutePointer(p.X, p.Y, buttons));
+        if (rect.Absolute(e.X, e.Y) is { } p)
+        {
+            if (down || up) pointerMotion.Transition(p.X, p.Y, buttons);
+            else pointerMotion.Move(p.X, p.Y, buttons);
+        }
         if (up && buttons == 0) video.Capture = false;
     }
     private void Wheel(int delta, bool horizontal)
     {
         if (keyboard?.Captured != true || engine?.Connected != true) return;
+        pointerMotion.Flush();
         keyboard.CancelGesture();
         lastInput = Environment.TickCount64;
         if (horizontal) wheelX += delta; else wheelY += delta;
@@ -406,10 +423,14 @@ internal sealed class MainForm : Form
         {
             try
             {
+                long renderStarted = Stopwatch.GetTimestamp();
                 renderer.Draw(frame); displayed++; if (engine?.RestartCount > 0) displayedAfterRestart++; frameForSession = true; codec = frame.Unit.Codec == 2 ? "H.265" : "H.264"; fullRange = frame.FullRange;
+                presentationWork.Add(Stopwatch.GetElapsedTime(renderStarted).TotalMilliseconds);
+                decodedToPresent.Add(Stopwatch.GetElapsedTime(frame.ReadyAt).TotalMilliseconds);
                 if (lastVideoWidth != 0 && (lastVideoWidth != frame.Width || lastVideoHeight != frame.Height)) resolutionChanges++;
                 lastVideoWidth = frame.Width; lastVideoHeight = frame.Height;
                 latency = Math.Max(0, (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1_000_000L - frame.Unit.ReceivedUnixNano) / 1e6);
+                receiptToPresent.Add(latency);
             }
             catch (Exception ex) { error = "Render: " + ex.Message; rendererLost = true; ReleaseCapture(); }
         }
@@ -440,7 +461,7 @@ internal sealed class MainForm : Form
         e.Cancel = true; closing = true; timer.Stop(); roamTimer.Stop(); lifetime.Cancel(); NetworkChange.NetworkAddressChanged -= NetworkChanged; ReleaseCapture(); keyboard?.Dispose();
         foreach (var window in toolWindows.ToArray()) window.Close();
         if (engine is not null) await engine.DisposeAsync();
-        var report = new { connected = phase == "connected", displayed, decoded = decoder?.Decoded, dropped = decoder?.Dropped, decodeErrors = decoder?.Errors, mode = decoder?.Mode, codec, fullRange, videoWidth = lastVideoWidth, videoHeight = lastVideoHeight, resolutionChanges, receiptToPresentMs = latency, attempts, addressMoves, roamReconnects, addressIndex = device is null ? -1 : Array.IndexOf(device.Addresses, currentAddress), restarts = engine?.RestartCount, displayedAfterRestart, audioPackets = audio?.DecodedPackets, audioSamples = audio?.Samples, audioErrors = audio?.Errors, audioCodec = audio?.Codec, audioPeak = audio?.Peak, stressStep, displayedWhileMinimized, displayedAfterRestore, rendererRecoveries, displayedAfterRecovery, error };
+        var report = new { connected = phase == "connected", displayed, decoded = decoder?.Decoded, dropped = decoder?.Dropped, decodeErrors = decoder?.Errors, mode = decoder?.Mode, codec, fullRange, videoWidth = lastVideoWidth, videoHeight = lastVideoHeight, resolutionChanges, receiptToPresentMs = latency, receiptToPresent = receiptToPresent.Snapshot(), decodedToPresent = decodedToPresent.Snapshot(), presentationWork = presentationWork.Snapshot(), receiptToDecoded = decoder?.ReceiptToDecoded.Snapshot(), decodeWork = decoder?.DecodeWork.Snapshot(), pointerMovesCoalesced = pointerMotion.Coalesced, inputQueue = engine?.InputQueueTiming, network = engine?.TransportStats, attempts, addressMoves, roamReconnects, addressIndex = device is null ? -1 : Array.IndexOf(device.Addresses, currentAddress), restarts = engine?.RestartCount, displayedAfterRestart, audioPackets = audio?.DecodedPackets, audioSamples = audio?.Samples, audioErrors = audio?.Errors, audioCodec = audio?.Codec, audioPeak = audio?.Peak, stressStep, displayedWhileMinimized, displayedAfterRestore, rendererRecoveries, displayedAfterRecovery, error };
         decoder?.Dispose(); audio?.Dispose(); renderer?.Dispose(); timer.Dispose(); roamTimer.Dispose(); lifetime.Dispose();
         if (reportPath is not null) { Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(reportPath))!); await File.WriteAllTextAsync(reportPath, JsonSerializer.Serialize(report)); }
         if (diagnosticSeconds > 0 && (!report.connected || displayed == 0)) Environment.ExitCode = 1;

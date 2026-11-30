@@ -2,6 +2,7 @@ using BlitzKvm.Core;
 using FFmpeg.AutoGen;
 using System.Runtime.InteropServices;
 using System.Buffers;
+using System.Diagnostics;
 
 namespace BlitzKvm.App;
 
@@ -14,6 +15,7 @@ internal sealed class DecodedVideo : IDisposable
     public bool FullRange { get; }
     public AccessUnit Unit { get; }
     public bool Hardware { get; }
+    public long ReadyAt { get; set; }
     private int disposed;
     public DecodedVideo(int width, int height, bool fullRange, AccessUnit unit, bool hardware)
     {
@@ -52,8 +54,11 @@ internal sealed unsafe class VideoDecoder : IDisposable
     private byte codec;
     private bool hardwareFailed;
     public long Decoded, Dropped, Errors;
+    public LatencySamples ReceiptToDecoded { get; } = new();
+    public LatencySamples DecodeWork { get; } = new();
     public string Mode { get; private set; } = "Waiting";
     public event Action? KeyframeNeeded;
+    public event Action? FrameReady;
     public event Action<string>? Diagnostic;
 
     public VideoDecoder(string nativePath, bool preferHardware = true, int diagnosticDelayMs = 0)
@@ -109,9 +114,11 @@ internal sealed unsafe class VideoDecoder : IDisposable
                 if (diagnosticDelayMs > 0) Thread.Sleep(diagnosticDelayMs);
                 try
                 {
+                    long workStarted = Stopwatch.GetTimestamp();
                     if (context == null || codec != unit.Codec) Open(unit.Codec);
                     if (reset) ffmpeg.avcodec_flush_buffers(context);
                     Decode(unit, epoch);
+                    DecodeWork.Add(Stopwatch.GetElapsedTime(workStarted).TotalMilliseconds);
                 }
                 catch (Exception ex)
                 {
@@ -194,12 +201,15 @@ internal sealed unsafe class VideoDecoder : IDisposable
                 {
                     if (epoch == generation && !stopping)
                     {
+                        image.ReadyAt = Stopwatch.GetTimestamp();
+                        ReceiptToDecoded.Add((DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1_000_000L - unit.ReceivedUnixNano) / 1e6);
                         Interlocked.Exchange(ref latest, image)?.Dispose(); handedOff = true;
                         Interlocked.Increment(ref Decoded); Mode = hw ? "D3D11VA" : "Software";
                     }
                 }
             }
             finally { if (!handedOff) image.Dispose(); }
+            if (handedOff) FrameReady?.Invoke();
             ffmpeg.av_frame_unref(frame);
         }
     }

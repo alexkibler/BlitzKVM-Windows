@@ -174,6 +174,13 @@ public sealed class CoreTests
             await engine.ConnectAsync(new("connect") { BaseURL = "http://localhost", Password = "fake-secret" });
             await first.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(!viewOnly, engine.SendInput(Protocol.Key(4, true)));
+            await engine.RunAsync(new("requestKeyframe"));
+            Assert.Equal(2.5, engine.TransportStats.RoundTripMs);
+            Assert.Equal(1.25, engine.TransportStats.JitterMs);
+            Assert.Equal(3, engine.TransportStats.PacketsLost);
+            Assert.DoesNotContain("private-test-address", JsonSerializer.Serialize(engine.TransportStats));
+            var inputTiming = JsonSerializer.SerializeToElement(engine.InputQueueTiming);
+            Assert.Equal(viewOnly ? 0 : 1, inputTiming.GetProperty("samples").GetInt64());
             var pending = engine.RunAsync(new("ping"));
             System.Diagnostics.Process.GetProcessById(engine.ProcessId!.Value).Kill();
             await Assert.ThrowsAsync<IOException>(() => pending);

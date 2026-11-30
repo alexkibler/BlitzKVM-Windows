@@ -42,7 +42,7 @@ internal static class VideoProbe
             }
         }
         catch (Exception ex) { error = ex.Message; }
-        var report = new { connected = engine.Connected, phase = engine.Snapshot.Phase, status = engine.Snapshot.Status, certificatePinned = !string.IsNullOrEmpty(engine.Snapshot.CertSHA256), decoded = decoder.Decoded, consumed, recoveredFrames, restarts = engine.RestartCount, decodeErrors = decoder.Errors, dropped = decoder.Dropped, mode = decoder.Mode, width, height, error };
+        var report = new { connected = engine.Connected, phase = engine.Snapshot.Phase, status = engine.Snapshot.Status, certificatePinned = !string.IsNullOrEmpty(engine.Snapshot.CertSHA256), decoded = decoder.Decoded, consumed, recoveredFrames, restarts = engine.RestartCount, decodeErrors = decoder.Errors, dropped = decoder.Dropped, mode = decoder.Mode, width, height, receiptToDecoded = decoder.ReceiptToDecoded.Snapshot(), decodeWork = decoder.DecodeWork.Snapshot(), error };
         if (reportPath is not null)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(reportPath))!);

@@ -36,3 +36,11 @@ Never commit credentials, real device addresses/IDs, target screenshots, SDKs, n
 ## Real-device authorization and current app
 
 The user authorized real-device tests against a separate Mac mini target. Credentials stay only in the conversation. Never control or change settings on any KVM targeting this workstation. `artifacts/app-win-x64/BlitzKvm.App.exe` (PID was 24716) was still running for the user's physical shortcut check at this checkpoint. Do not steal its session or overwrite its folder without asking.
+
+## Responsiveness follow-up — issue #20
+
+User returned after usage reset: keyboard focus works; significant latency and no visible cursor reported. Current changes keep a native local crosshair visible, coalesce pointer movement while preserving button transitions, add bounded stage/input/network timings, and wake presentation immediately from the decoder through one pending UI callback. This cut observed receipt-to-Present mean from 12.77 to 5.32 ms (p95 20.20 to 6.86 ms) on sequential real-device checks. This is NOT end-to-end latency. See docs/VALIDATION.md. Native emulator click/drag/Ctrl+Alt release passed; 55 tests passed Windows/Linux.
+
+Important: real video now shows a Windows terminal rather than the previously confirmed Mac desktop. No real input was sent in this follow-up. User was asked to reconfirm the target is a different computer; keep all real checks view-only pending that answer. Also asked what kind/amount of delay they observe; no answer yet. User's broad report that keyboard focus works does not establish every Win-key shortcut passed.
+
+Issue #20 remains active until user-visible cursor/latency verification is complete. Build the current self-contained package into artifacts/app-win-x64-responsiveness using minimal FFmpeg; do not send the user back to the old artifacts/app-win-x64 build from this morning. All diagnostic windows in this follow-up were bounded and should have closed; verify process state before further sessions.

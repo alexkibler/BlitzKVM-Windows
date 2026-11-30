@@ -12,6 +12,17 @@ public enum FrameType : byte
 
 public sealed record IpcFrame(FrameType Type, byte[] Payload);
 
+// Deliberately omit transport addresses, identities and raw debug strings.
+public sealed record TransportStats
+{
+    public double RoundTripMs { get; init; }
+    public double JitterMs { get; init; }
+    public double BitrateKbps { get; init; }
+    public int PacketsLost { get; init; }
+    public ulong FramesDropped { get; init; }
+    public ulong KeyframeWaits { get; init; }
+}
+
 public static class Protocol
 {
     public const int MaxFrameSize = 16 << 20;

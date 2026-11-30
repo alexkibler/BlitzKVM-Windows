@@ -8,7 +8,7 @@ namespace BlitzKvm.Core;
 /// <summary>Owns one helper. Events run on background workers; subscribers must hand off promptly.</summary>
 public sealed class EngineProcess(string executable, string logPath, bool viewOnly = false, IReadOnlyList<string>? arguments = null) : IAsyncDisposable
 {
-    private sealed record WriteItem(byte[] Bytes, long InputEpoch = -1);
+    private sealed record WriteItem(byte[] Bytes, long InputEpoch = -1, long QueuedAt = 0);
     private readonly object gate = new();
     private readonly CancellationTokenSource stop = new();
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> pending = new();
@@ -21,11 +21,15 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
     private bool waitingForConnectAck;
     private bool connected;
     private int restarts;
+    private long inputWritten, inputQueueTicks, maxInputQueueTicks;
+    private TransportStats transportStats = new();
     private SessionSnapshot snapshot = new();
     public bool ViewOnly => viewOnly;
     public bool Connected { get { lock (gate) return connected; } }
     public SessionSnapshot Snapshot { get { lock (gate) return snapshot; } }
     public int RestartCount => Volatile.Read(ref restarts);
+    public TransportStats TransportStats { get { lock (gate) return transportStats; } }
+    public object InputQueueTiming => new { samples = Interlocked.Read(ref inputWritten), averageMs = Interlocked.Read(ref inputQueueTicks) * 1000.0 / Stopwatch.Frequency / Math.Max(1, Interlocked.Read(ref inputWritten)), maxMs = Interlocked.Read(ref maxInputQueueTicks) * 1000.0 / Stopwatch.Frequency };
     public int? ProcessId { get { lock (gate) return process?.Id; } }
     public event Action<SessionSnapshot>? SnapshotChanged;
     public event Action<AccessUnit>? VideoReceived;
@@ -88,7 +92,7 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
         lock (gate)
         {
             if (!connected || viewOnly || outgoing is null) return false;
-            if (outgoing.Writer.TryWrite(new(encodedFrame, inputEpoch))) return true;
+            if (outgoing.Writer.TryWrite(new(encodedFrame, inputEpoch, Stopwatch.GetTimestamp()))) return true;
             // Closing the session is safer than losing a key-up behind a congested pipe.
             connected = false; inputEpoch++;
             try { process?.Kill(); } catch (InvalidOperationException) { }
@@ -178,6 +182,18 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
             lock (gate) if (item.InputEpoch >= 0 && (!connected || item.InputEpoch != inputEpoch)) continue;
             await stream.WriteAsync(item.Bytes, token);
             await stream.FlushAsync(token);
+            if (item.QueuedAt != 0)
+            {
+                long elapsed = Stopwatch.GetTimestamp() - item.QueuedAt;
+                Interlocked.Increment(ref inputWritten); Interlocked.Add(ref inputQueueTicks, elapsed);
+                long previous = Interlocked.Read(ref maxInputQueueTicks);
+                while (elapsed > previous)
+                {
+                    long observed = Interlocked.CompareExchange(ref maxInputQueueTicks, elapsed, previous);
+                    if (observed == previous) break;
+                    previous = observed;
+                }
+            }
         }
     }
 
@@ -193,6 +209,11 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
                     using (var doc = JsonDocument.Parse(frame.Payload))
                     {
                         var root = doc.RootElement;
+                        if (root.TryGetProperty("type", out var eventType) && eventType.GetString() == "stats" && root.TryGetProperty("stats", out var stats) && stats.TryGetProperty("stats", out var network))
+                        {
+                            var nextStats = network.Deserialize<TransportStats>() ?? new();
+                            lock (gate) transportStats = nextStats;
+                        }
                         if (root.TryGetProperty("type", out var type) && type.GetString() == "snapshot")
                         {
                             var next = root.GetProperty("snapshot").Deserialize<SessionSnapshot>() ?? new();

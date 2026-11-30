@@ -13,6 +13,11 @@ if ($FfmpegDirectory) {
     foreach ($stale in 'avdevice-62.dll', 'avfilter-11.dll', 'avformat-62.dll', 'swresample-6.dll') { Remove-Item -LiteralPath (Join-Path $output $stale) -ErrorAction SilentlyContinue }
     Get-ChildItem -LiteralPath (Join-Path $dist 'bin') -Filter '*.dll' | Copy-Item -Destination $output
     $licenses = Join-Path $output 'licenses/FFmpeg'; $source = Join-Path $output 'source/FFmpeg'
+    $outputPrefix = $output.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+    foreach ($target in $licenses, $source) {
+        $resolvedTarget = [IO.Path]::GetFullPath($target)
+        if (-not $resolvedTarget.StartsWith($outputPrefix, [StringComparison]::OrdinalIgnoreCase)) { throw 'FFmpeg cleanup must stay inside the selected output directory' }
+    }
     Remove-Item -LiteralPath $licenses, $source -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force $licenses, $source | Out-Null
     Copy-Item -Path (Join-Path $dist 'licenses/*') -Destination $licenses

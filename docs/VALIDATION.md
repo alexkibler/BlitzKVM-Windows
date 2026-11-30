@@ -1,5 +1,34 @@
 # Windows client validation
 
+## Responsiveness follow-up — issue #20
+
+The user confirmed keyboard focus works, and reported significant latency and a
+missing mouse cursor. Captured input now keeps a native local crosshair visible;
+it does not depend on HDMI carrying a cursor. Mouse movement uses one pending
+position per UI tick. Button transitions first flush the final drag movement;
+release/session changes discard pending movement. A 10000-move regression check
+preserves all button transitions while coalescing motion. All 55 portable tests
+passed on Windows and Linux, including nested transport-stat parsing/input timing.
+
+Emulator native click/drag and first Ctrl+Alt release passed with 18 input frames,
+5 moves coalesced, mean UI-enqueue-to-pipe-write 0.114 ms/max 0.200 ms, no video
+errors/drops. Screenshot capture does not establish physical cursor visibility;
+user confirmation remains pending for the changed native cursor behavior.
+
+Real-device view-only H.264 1920×1080 timing before immediate decoder wakeup:
+mean receipt-to-Present 12.77 ms, p95 20.20 ms; decoded-to-Present mean 8.68 ms.
+After waking one coalesced UI callback per available frame: 965 decoded and
+presented, mean receipt-to-Present 5.32 ms, p95 6.86 ms; decoded-to-Present mean
+0.99 ms, p95 2.06 ms. No decode errors; 40 compressed units were dropped during
+startup/recovery. Network RTT about 1.43 ms, jitter 0.71 ms, no packet loss in
+the final sample. These bounded sequential runs are not a controlled physical
+end-to-end benchmark, and exclude all delay before engine receipt and after the
+Present call. The user's larger latency report is not yet considered resolved.
+
+The feed now shows a Windows terminal rather than the previously confirmed Mac
+desktop. No real-device input was sent during this follow-up. Reconfirmation that
+the target is a separate computer is pending before further real input tests.
+
 Observed on Windows with the pinned, unmodified engine, 2026-11-30. These are
 bounded development checks, not certification across every supported GPU/OS.
 GitHub issue checklists remain the acceptance source of truth.

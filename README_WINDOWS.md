@@ -125,6 +125,10 @@ it does not change Windows volume settings. Audio stays off by default.
 
 Click inside video to capture; press/release Ctrl+Alt alone to release. The device
 editor offers alternative release gestures. Focus loss and local menus release capture.
+Captured video keeps a local crosshair visible even if HDMI omits the target's
+cursor. Movement is coalesced to the newest position per UI tick; button changes
+flush the last drag position and send immediately. This avoids a motion backlog
+without dropping click/drag transitions. Release discards pending movement.
 Ctrl+Alt+Del is sent from Session, since Windows reserves the physical sequence.
 Latency displayed is engine receipt to presentation, not end-to-end input latency.
 Hardware decode currently downloads NV12 to CPU memory before GPU texture upload;
