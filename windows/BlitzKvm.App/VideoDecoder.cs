@@ -1,0 +1,181 @@
+using BlitzKvm.Core;
+using FFmpeg.AutoGen;
+using System.Runtime.InteropServices;
+
+namespace BlitzKvm.App;
+
+internal sealed record DecodedVideo(int Width, int Height, byte[] Y, byte[] UV, bool FullRange, AccessUnit Unit, bool Hardware);
+
+/// <summary>Bounded compressed input, newest-only output. Native state belongs to the worker.</summary>
+internal sealed unsafe class VideoDecoder : IDisposable
+{
+    private readonly object gate = new();
+    private readonly Queue<AccessUnit> queue = new();
+    private readonly AutoResetEvent available = new(false);
+    private readonly Thread thread;
+    private readonly bool preferHardware;
+    private volatile bool stopping;
+    private bool waitKeyframe = true, flush;
+    private long lastRequest;
+    private int generation;
+    private DecodedVideo? latest;
+    private AVCodecContext* context;
+    private AVFrame* frame;
+    private AVFrame* transfer;
+    private AVFrame* nv12;
+    private AVPacket* packet;
+    private SwsContext* scaler;
+    private byte codec;
+    private bool hardwareFailed;
+    public long Decoded, Dropped, Errors;
+    public string Mode { get; private set; } = "Waiting";
+    public event Action? KeyframeNeeded;
+    public event Action<string>? Diagnostic;
+
+    public VideoDecoder(string nativePath, bool preferHardware = true)
+    {
+        this.preferHardware = preferHardware;
+        ffmpeg.RootPath = nativePath;
+        ffmpeg.av_log_set_level(ffmpeg.AV_LOG_ERROR);
+        if (ffmpeg.avcodec_version() >> 16 != 62 || ffmpeg.avutil_version() >> 16 != 60 || ffmpeg.swscale_version() >> 16 != 9)
+            throw new InvalidOperationException("FFmpeg 8.1 shared x64 DLLs required (avcodec-62, avutil-60, swscale-9)");
+        thread = new Thread(Work) { IsBackground = true, Name = "JetKVM video decode", Priority = ThreadPriority.AboveNormal };
+        thread.Start();
+    }
+
+    public void Submit(AccessUnit unit)
+    {
+        bool request = false;
+        lock (gate)
+        {
+            if (stopping) return;
+            if (queue.Count >= 4)
+            {
+                Interlocked.Add(ref Dropped, queue.Count); queue.Clear(); waitKeyframe = flush = true; generation++;
+            }
+            if (waitKeyframe && !unit.Keyframe) { Interlocked.Increment(ref Dropped); request = true; }
+            else { if (waitKeyframe) flush = true; waitKeyframe = false; queue.Enqueue(unit); available.Set(); }
+        }
+        if (request) RequestKeyframe();
+    }
+    public DecodedVideo? TakeLatest() => Interlocked.Exchange(ref latest, null);
+    public void Reset()
+    {
+        lock (gate) { queue.Clear(); waitKeyframe = flush = true; generation++; Interlocked.Exchange(ref latest, null); }
+        RequestKeyframe();
+    }
+    private void RequestKeyframe()
+    {
+        long now = Environment.TickCount64;
+        long prior = Interlocked.Read(ref lastRequest);
+        if (now - prior < 250 || Interlocked.CompareExchange(ref lastRequest, now, prior) != prior) return;
+        KeyframeNeeded?.Invoke();
+    }
+    private void Work()
+    {
+        try
+        {
+            frame = ffmpeg.av_frame_alloc(); transfer = ffmpeg.av_frame_alloc(); nv12 = ffmpeg.av_frame_alloc(); packet = ffmpeg.av_packet_alloc();
+            while (!stopping)
+            {
+                AccessUnit? unit; bool reset; int epoch;
+                lock (gate) { unit = queue.TryDequeue(out var u) ? u : null; reset = flush; flush = false; epoch = generation; }
+                if (unit is null) { available.WaitOne(100); continue; }
+                try
+                {
+                    if (context == null || codec != unit.Codec) Open(unit.Codec);
+                    if (reset) ffmpeg.avcodec_flush_buffers(context);
+                    Decode(unit, epoch);
+                }
+                catch (Exception ex)
+                {
+                    Interlocked.Increment(ref Errors);
+                    Diagnostic?.Invoke("Decode recovery: " + ex.Message);
+                    if (context != null && context->hw_device_ctx != null) { hardwareFailed = true; CloseCodec(); }
+                    lock (gate) { queue.Clear(); waitKeyframe = flush = true; generation++; }
+                    RequestKeyframe();
+                }
+            }
+        }
+        catch (Exception ex) { Diagnostic?.Invoke("Video worker stopped: " + ex.Message); }
+        finally
+        {
+            CloseCodec();
+            var p = packet; ffmpeg.av_packet_free(&p);
+            var f = frame; ffmpeg.av_frame_free(&f); f = transfer; ffmpeg.av_frame_free(&f); f = nv12; ffmpeg.av_frame_free(&f);
+            if (scaler != null) ffmpeg.sws_freeContext(scaler);
+        }
+    }
+    private void Open(byte newCodec)
+    {
+        CloseCodec(); codec = newCodec;
+        var decoder = ffmpeg.avcodec_find_decoder(newCodec == 2 ? AVCodecID.AV_CODEC_ID_HEVC : AVCodecID.AV_CODEC_ID_H264);
+        if (decoder == null) throw new InvalidOperationException("Native FFmpeg lacks the requested decoder");
+        context = ffmpeg.avcodec_alloc_context3(decoder);
+        if (context == null) throw new OutOfMemoryException();
+        context->flags |= ffmpeg.AV_CODEC_FLAG_LOW_DELAY;
+        context->thread_count = 1;
+        if (preferHardware && !hardwareFailed)
+        {
+            if (ffmpeg.av_hwdevice_ctx_create(&context->hw_device_ctx, AVHWDeviceType.AV_HWDEVICE_TYPE_D3D11VA, null, null, 0) < 0)
+                hardwareFailed = true;
+        }
+        Check(ffmpeg.avcodec_open2(context, decoder, null));
+    }
+    private void CloseCodec() { var c = context; ffmpeg.avcodec_free_context(&c); context = null; }
+    private void Decode(AccessUnit unit, int epoch)
+    {
+        ffmpeg.av_packet_unref(packet);
+        Check(ffmpeg.av_new_packet(packet, unit.AnnexB.Length));
+        Marshal.Copy(unit.AnnexB, 0, (nint)packet->data, unit.AnnexB.Length);
+        packet->pts = unit.ReceivedUnixNano;
+        Check(ffmpeg.avcodec_send_packet(context, packet));
+        ffmpeg.av_packet_unref(packet);
+        while (true)
+        {
+            int status = ffmpeg.avcodec_receive_frame(context, frame);
+            if (status == ffmpeg.AVERROR(ffmpeg.EAGAIN) || status == ffmpeg.AVERROR_EOF) break;
+            Check(status);
+            AVFrame* source = frame;
+            bool hw = frame->format == (int)AVPixelFormat.AV_PIX_FMT_D3D11;
+            if (hw)
+            {
+                ffmpeg.av_frame_unref(transfer);
+                Check(ffmpeg.av_hwframe_transfer_data(transfer, frame, 0));
+                source = transfer;
+            }
+            if (source->width <= 0 || source->height <= 0 || source->width > 8192 || source->height > 8192 || (source->width & 1) != 0 || (source->height & 1) != 0)
+                throw new InvalidDataException("Unsupported video dimensions");
+            int w = source->width, h = source->height;
+            bool full = frame->color_range == AVColorRange.AVCOL_RANGE_JPEG;
+            if (source->format != (int)AVPixelFormat.AV_PIX_FMT_NV12)
+            {
+                ffmpeg.av_frame_unref(nv12); nv12->format = (int)AVPixelFormat.AV_PIX_FMT_NV12; nv12->width = w; nv12->height = h;
+                Check(ffmpeg.av_frame_get_buffer(nv12, 32));
+                scaler = ffmpeg.sws_getCachedContext(scaler, w, h, (AVPixelFormat)source->format, w, h, AVPixelFormat.AV_PIX_FMT_NV12, (int)SwsFlags.SWS_FAST_BILINEAR, null, null, null);
+                if (scaler == null) throw new InvalidOperationException("NV12 conversion unavailable");
+                Check(ffmpeg.sws_scale(scaler, source->data, source->linesize, 0, h, nv12->data, nv12->linesize));
+                source = nv12;
+            }
+            var y = new byte[w * h]; var uv = new byte[w * h / 2];
+            for (int row = 0; row < h; row++) Marshal.Copy((nint)(source->data[0] + row * source->linesize[0]), y, row * w, w);
+            for (int row = 0; row < h / 2; row++) Marshal.Copy((nint)(source->data[1] + row * source->linesize[1]), uv, row * w, w);
+            lock (gate)
+            {
+                if (epoch == generation && !stopping)
+                {
+                    Interlocked.Exchange(ref latest, new(w, h, y, uv, full, unit, hw));
+                    Interlocked.Increment(ref Decoded); Mode = hw ? "D3D11VA" : "Software";
+                }
+            }
+            ffmpeg.av_frame_unref(frame);
+        }
+    }
+    private static void Check(int status)
+    {
+        if (status >= 0) return;
+        var bytes = stackalloc byte[256]; ffmpeg.av_strerror(status, bytes, 256);
+        throw new InvalidOperationException(Marshal.PtrToStringUTF8((nint)bytes) ?? $"FFmpeg error {status}");
+    }
+    public void Dispose() { stopping = true; available.Set(); thread.Join(); available.Dispose(); }
+}
