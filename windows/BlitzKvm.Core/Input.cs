@@ -76,6 +76,6 @@ public sealed class CaptureGesture(ReleaseGesture gesture = ReleaseGesture.Contr
         Reset();
         return release;
     }
-    public void Cancel() => dirty = true;
+    public void Cancel() { if (held.Count > 0) dirty = true; }
     public void Reset() { held.Clear(); armed = dirty = false; }
 }

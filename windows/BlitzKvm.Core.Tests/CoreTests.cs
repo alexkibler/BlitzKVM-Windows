@@ -82,6 +82,14 @@ public sealed class CoreTests
         gesture.Key(0x04, true); gesture.Key(0xe0, true); gesture.Key(0xe2, true); gesture.Key(0x04, false);
         gesture.Key(0xe0, false); Assert.False(gesture.Key(0xe2, false));
     }
+    [Fact] public void CaptureClickDoesNotInvalidateTheNextReleaseChord()
+    {
+        var gesture = new CaptureGesture(); gesture.Cancel();
+        gesture.Key(0xe0, true); gesture.Key(0xe2, true); gesture.Key(0xe0, false);
+        Assert.True(gesture.Key(0xe2, false));
+        gesture.Key(0xe0, true); gesture.Key(0xe2, true); gesture.Cancel(); gesture.Key(0xe0, false);
+        Assert.False(gesture.Key(0xe2, false));
+    }
     [Fact] public void LetterboxingAndDragEdgesUseTheSameVideoRectangle()
     {
         var rect = VideoRect.Fit(1000, 1000, 1920, 1080);
