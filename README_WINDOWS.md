@@ -147,7 +147,9 @@ The app's `--seconds <n> --report <file>` writes bounded local diagnostic result
 a window; `--consume-delay-ms <n>` exercises newest-frame replacement. Use
 `--decode-delay-ms <n>` for deliberate overload and `--inject-decode-error` only
 against a test stream. `--second-address <url>` opens a second independent window
-for emulator checks. Reports may contain diagnostic error text; review before
+for emulator checks. `--window-stress` (with `--seconds 15`) resizes, minimizes and
+restores without activation and forces renderer recovery; the report fails if no
+frames follow restore/recovery or any are drawn while minimized. Reports may contain diagnostic error text; review before
 sharing and never publish private target information.
 
 Windows-to-WSL testing must use the WSL virtual IPv4 address, with the emulator

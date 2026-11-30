@@ -21,6 +21,7 @@ internal sealed unsafe class VideoRenderer : IDisposable
     private ID3D11Texture2D? yTexture, uvTexture;
     private ID3D11ShaderResourceView? yView, uvView;
     private int width, height, sourceWidth, sourceHeight;
+    private bool fullRange;
     public VideoRect Layout => VideoRect.Fit(width, height, sourceWidth, sourceHeight);
 
     public VideoRenderer(nint hwnd, int width, int height)
@@ -71,6 +72,14 @@ internal sealed unsafe class VideoRenderer : IDisposable
         using var back = swap.GetBuffer<ID3D11Texture2D>(0);
         target = device.CreateRenderTargetView(back);
         width = w; height = h;
+        Redraw();
+    }
+    public void Clear()
+    {
+        context.PSSetShaderResource(0, null!); context.PSSetShaderResource(1, null!);
+        yView?.Dispose(); uvView?.Dispose(); yTexture?.Dispose(); uvTexture?.Dispose();
+        yView = uvView = null; yTexture = uvTexture = null; sourceWidth = sourceHeight = 0;
+        if (target is not null) { context.ClearRenderTargetView(target, new Color4(0, 0, 0, 1)); swap.Present(0, PresentFlags.None).CheckError(); }
     }
     public void Draw(DecodedVideo frame)
     {
@@ -89,12 +98,18 @@ internal sealed unsafe class VideoRenderer : IDisposable
             context.UpdateSubresource(yTexture!, 0, null, (nint)y, (uint)sourceWidth, 0);
             context.UpdateSubresource(uvTexture!, 0, null, (nint)uv, (uint)sourceWidth, 0);
         }
+        fullRange = frame.FullRange;
+        Redraw();
+    }
+    public void Redraw()
+    {
+        if (target is null || yView is null || uvView is null) return;
         context.OMSetRenderTargets(target);
         context.ClearRenderTargetView(target, new Color4(0, 0, 0, 1));
         var rect = Layout;
         context.RSSetViewport(new Viewport((float)rect.X, (float)rect.Y, (float)rect.Width, (float)rect.Height));
         context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
-        context.VSSetShader(vertex); context.PSSetShader(frame.FullRange ? pixelFull : pixelLimited);
+        context.VSSetShader(vertex); context.PSSetShader(fullRange ? pixelFull : pixelLimited);
         context.PSSetSampler(0, sampler); context.PSSetShaderResource(0, yView!); context.PSSetShaderResource(1, uvView!);
         context.Draw(3, 0);
         swap.Present(0, PresentFlags.None).CheckError();

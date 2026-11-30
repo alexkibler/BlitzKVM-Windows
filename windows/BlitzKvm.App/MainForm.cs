@@ -18,6 +18,7 @@ internal sealed class VideoPanel : Panel
 internal sealed class MainForm : Form
 {
     private readonly string[] args;
+    private readonly Guid windowId = Guid.NewGuid();
     private readonly VideoPanel video = new() { Dock = DockStyle.Fill, BackColor = Color.Black, TabStop = true };
     private readonly ToolStripStatusLabel status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
     private readonly ToolStripComboBox selector = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 190 };
@@ -47,6 +48,13 @@ internal sealed class MainForm : Form
     private int receivedUnits;
     private int lastVideoWidth, lastVideoHeight, resolutionChanges;
     private int addressMoves, roamReconnects;
+    private bool frameForSession, rendererLost;
+    private double nextRendererRetry;
+    private int rendererRecoveries, stressStep;
+    private long displayedAfterRestart;
+    private long displayedWhileMinimized, displayedAfterRestore, displayedAfterRecovery, stressMark;
+    protected override bool ShowWithoutActivation => args.Contains("--window-stress");
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ShowWindow(nint hwnd, int command);
     private double fps, latency, lastFpsTime;
     private string phase = "idle", codec = "—", error = "";
     private string? reportPath;
@@ -106,7 +114,7 @@ internal sealed class MainForm : Form
         menu.MenuActivate += (_, _) => ReleaseCapture();
         var strip = new StatusStrip(); strip.Items.Add(status);
         Controls.Add(video); Controls.Add(strip); Controls.Add(menu); MainMenuStrip = menu;
-        video.Resize += (_, _) => { if (!closing && renderer is not null && video.Width > 0 && video.Height > 0) { try { renderer.Resize(video.Width, video.Height); } catch (Exception ex) { error = ex.Message; } } };
+        video.Resize += (_, _) => { if (!closing && renderer is not null && video.Width > 0 && video.Height > 0) { try { renderer.Resize(video.Width, video.Height); } catch (Exception ex) { error = ex.Message; rendererLost = true; ReleaseCapture(); } } };
         video.MouseDown += (_, e) => Pointer(e, true, false);
         video.MouseUp += (_, e) => Pointer(e, false, true);
         video.MouseMove += (_, e) => Pointer(e, false, false);
@@ -180,18 +188,20 @@ internal sealed class MainForm : Form
     private async Task ConnectDevice(Device selected, string? secret, bool persist, string? preferredAddress = null)
     {
         if (connecting || closing) return;
-        connecting = true; connectionVersion++; ReleaseCapture(); decoder?.Reset(); error = ""; phase = "connecting";
+        connecting = true; connectionVersion++; frameForSession = false; ReleaseCapture(); decoder?.Reset(); error = ""; phase = "connecting";
         try
         {
             keyboard?.Dispose(); keyboard = null;
             foreach (var window in toolWindows.ToArray()) window.Close();
             if (engine is not null) { var previous = engine; engine = null; await previous.DisposeAsync(); }
+            decoder?.Reset(); frameForSession = false;
+            try { renderer?.Clear(); } catch (Exception ex) { error = ex.Message; rendererLost = true; }
             selected = selected with { Addresses = selected.Addresses.Select(Device.NormalizeAddress).ToArray() };
             if (device?.Id != selected.Id) { roaming = new(); pendingPassword = null; enableDeviceAudio = false; }
             device = selected; password = secret; persistDevice = persist;
             Text = "BlitzKVM Windows — " + selected.Name;
             var current = new EngineProcess(Value("--engine") ?? Environment.GetEnvironmentVariable("BLITZKVM_ENGINE") ?? Path.Combine(AppContext.BaseDirectory, "blitzkvm-engine.exe"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BlitzKvm", "logs", $"engine-{selected.Id:N}.log"), ViewOnly);
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BlitzKvm", "logs", $"engine-{selected.Id:N}-{windowId:N}.log"), ViewOnly);
             engine = current;
             keyboard = new(current, () => { buttons = 0; video.Capture = false; RestoreCursor(); });
             keyboard.InputActivity += () => lastInput = Environment.TickCount64;
@@ -203,7 +213,7 @@ internal sealed class MainForm : Form
                 else decoder?.Submit(unit);
             };
             current.SnapshotChanged += snap => Post(() => { if (ReferenceEquals(engine, current)) OnSnapshot(snap); });
-            current.Restarted += () => Post(() => { ReleaseCapture(); decoder?.Reset(); });
+            current.Restarted += () => Post(() => { frameForSession = false; ReleaseCapture(); decoder?.Reset(); });
             current.AudioReceived += packet => { if (ReferenceEquals(engine, current)) audio?.Receive(packet); };
             current.Diagnostic += text => Post(() => error = text);
             await current.StartAsync();
@@ -245,7 +255,12 @@ internal sealed class MainForm : Form
     private async void OnSnapshot(SessionSnapshot snapshot)
     {
         bool changed = phase != snapshot.Phase; phase = snapshot.Phase;
-        if (phase != "connected") { ReleaseCapture(); if (changed) audio?.Reset(); }
+        if (phase != "connected")
+        {
+            ReleaseCapture();
+            if (changed) { frameForSession = false; decoder?.Reset(); audio?.Reset(); }
+        }
+        if (phase == "connected" && changed) error = "";
         if (phase == "connected" && device is not null)
         {
             device = device with { DeviceID = snapshot.DeviceID ?? device.DeviceID, CertSHA256 = snapshot.CertSHA256 ?? device.CertSHA256 };
@@ -323,7 +338,7 @@ internal sealed class MainForm : Form
     private void NetworkChanged(object? sender, EventArgs e) => Post(() => roaming.NetworkChanged(Environment.TickCount64));
     private async Task Roam()
     {
-        if (closing || connecting || probing || device is null || engine is null) return;
+        if (closing || connecting || probing || device is null || engine is null || engine.ProcessId is null) return;
         var selected = device; var policy = roaming; long version = connectionVersion;
         string state = engine.Snapshot.Phase;
         if (!policy.Due(selected.Addresses, currentAddress, state, Environment.TickCount64)) return;
@@ -333,7 +348,7 @@ internal sealed class MainForm : Form
             var ordered = policy.Order(selected.Addresses, Environment.TickCount64)
                 .Where(a => string.IsNullOrEmpty(selected.CertSHA256) || new Uri(a).Scheme == "https");
             string? answer = await AddressProbe.FirstAsync(ordered, selected.DeviceID, selected.CertSHA256, lifetime.Token);
-            if (closing || connecting || version != connectionVersion || !ReferenceEquals(policy, roaming) || engine is null) return;
+            if (closing || connecting || version != connectionVersion || !ReferenceEquals(policy, roaming) || engine is null || engine.ProcessId is null) return;
             bool idle = keyboard?.HasHeldKeys != true && buttons == 0 && !engine.Snapshot.PasteInProgress && toolWindows.Count == 0 && Environment.TickCount64 - lastInput >= 2000;
             var decision = policy.Decide(selected.Addresses, currentAddress, engine.Snapshot.Phase, answer, idle, Environment.TickCount64);
             if (decision.Action == RoamingAction.Move && decision.Address is { } target) { addressMoves++; await ConnectDevice(selected, password, persistDevice, target); }
@@ -345,7 +360,7 @@ internal sealed class MainForm : Form
     }
     private void Pointer(MouseEventArgs e, bool down, bool up)
     {
-        if (engine?.Connected != true || ViewOnly || renderer is null) return;
+        if (engine?.Connected != true || ViewOnly || renderer is null || !frameForSession || rendererLost) return;
         var rect = renderer.Layout;
         if (down && !rect.Contains(e.X, e.Y)) return;
         if (down && rect.Contains(e.X, e.Y))
@@ -375,25 +390,49 @@ internal sealed class MainForm : Form
     }
     private void TickVideo()
     {
+        if (rendererLost && watch.Elapsed.TotalSeconds >= nextRendererRetry && video.Width > 0 && video.Height > 0)
+        {
+            ReleaseCapture();
+            try
+            {
+                var previous = renderer; renderer = null; previous?.Dispose();
+                renderer = new(video.Handle, video.Width, video.Height); rendererLost = false; frameForSession = false; decoder?.Reset(); error = ""; rendererRecoveries++;
+            }
+            catch (Exception ex) { error = "Renderer recovery: " + ex.Message; nextRendererRetry = watch.Elapsed.TotalSeconds + 2; }
+        }
+        if (args.Contains("--window-stress")) StressWindow();
         using var frame = decoder?.TakeLatest();
         if (frame is not null && renderer is not null && WindowState != FormWindowState.Minimized)
         {
             try
             {
-                renderer.Draw(frame); displayed++; codec = frame.Unit.Codec == 2 ? "H.265" : "H.264"; fullRange = frame.FullRange;
+                renderer.Draw(frame); displayed++; if (engine?.RestartCount > 0) displayedAfterRestart++; frameForSession = true; codec = frame.Unit.Codec == 2 ? "H.265" : "H.264"; fullRange = frame.FullRange;
                 if (lastVideoWidth != 0 && (lastVideoWidth != frame.Width || lastVideoHeight != frame.Height)) resolutionChanges++;
                 lastVideoWidth = frame.Width; lastVideoHeight = frame.Height;
                 latency = Math.Max(0, (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1_000_000L - frame.Unit.ReceivedUnixNano) / 1e6);
             }
-            catch (Exception ex) { error = "Render: " + ex.Message; }
+            catch (Exception ex) { error = "Render: " + ex.Message; rendererLost = true; ReleaseCapture(); }
         }
         double now = watch.Elapsed.TotalSeconds;
         if (now - lastFpsTime >= 1) { fps = (displayed - lastDisplayCount) / (now - lastFpsTime); lastDisplayCount = displayed; lastFpsTime = now; }
         sessionMenu.Enabled = engine is not null; qualityMenu.Enabled = engine?.Connected == true && !ViewOnly;
         audioMenu.Enabled = engine?.Connected == true; enableAudioMenu.Enabled = engine?.Connected == true && !ViewOnly;
         foreach (ToolStripItem item in sessionMenu.DropDownItems) if (item.Tag is "control") item.Enabled = engine?.Connected == true && !ViewOnly;
-        status.Text = $"{phase}  |  {codec} {decoder?.Mode}  |  {fps:F1} fps  |  receipt→present {latency:F1} ms  |  {(ViewOnly ? "View only" : keyboard?.Captured == true ? "Captured · release " + device?.ReleaseGesture : "Click video to capture")}  {error}";
+        status.Text = $"{phase}  |  {codec} {decoder?.Mode}  |  {fps:F1} fps  |  receipt→present {latency:F1} ms  |  {(ViewOnly ? "View only" : !frameForSession ? "Waiting for video" : keyboard?.Captured == true ? "Captured · release " + device?.ReleaseGesture : "Click video to capture")}  {error}";
         if (diagnosticSeconds > 0 && watch.Elapsed.TotalSeconds >= diagnosticSeconds) Close();
+    }
+    // Diagnostic only: exercises resize, non-activating minimize/restore and a forced
+    // renderer loss so native presentation recovery can be checked without stealing focus.
+    private void StressWindow()
+    {
+        double t = watch.Elapsed.TotalSeconds;
+        if (stressStep == 0 && t >= 3 && displayed > 0) { SetBounds(Left, Top, 1100, 700); stressStep++; }
+        else if (stressStep == 1 && t >= 4) { SetBounds(Left, Top, 640, 420); stressStep++; }
+        else if (stressStep == 2 && t >= 5) { SetBounds(Left, Top, 1500, 900); stressStep++; }
+        else if (stressStep == 3 && t >= 6) { ShowWindow(Handle, 7); stressMark = displayed; stressStep++; }
+        else if (stressStep == 4 && t >= 8) { displayedWhileMinimized = displayed - stressMark; ShowWindow(Handle, 4); stressMark = displayed; stressStep++; }
+        else if (stressStep == 5 && t >= 10) { displayedAfterRestore = displayed - stressMark; rendererLost = true; stressMark = displayed; stressStep++; }
+        else if (stressStep == 6 && t >= 13) { displayedAfterRecovery = displayed - stressMark; stressStep++; }
     }
     private async void OnClosing(object? sender, FormClosingEventArgs e)
     {
@@ -401,10 +440,11 @@ internal sealed class MainForm : Form
         e.Cancel = true; closing = true; timer.Stop(); roamTimer.Stop(); lifetime.Cancel(); NetworkChange.NetworkAddressChanged -= NetworkChanged; ReleaseCapture(); keyboard?.Dispose();
         foreach (var window in toolWindows.ToArray()) window.Close();
         if (engine is not null) await engine.DisposeAsync();
-        var report = new { connected = phase == "connected", displayed, decoded = decoder?.Decoded, dropped = decoder?.Dropped, decodeErrors = decoder?.Errors, mode = decoder?.Mode, codec, fullRange, videoWidth = lastVideoWidth, videoHeight = lastVideoHeight, resolutionChanges, receiptToPresentMs = latency, attempts, addressMoves, roamReconnects, addressIndex = device is null ? -1 : Array.IndexOf(device.Addresses, currentAddress), restarts = engine?.RestartCount, audioPackets = audio?.DecodedPackets, audioSamples = audio?.Samples, audioErrors = audio?.Errors, audioCodec = audio?.Codec, audioPeak = audio?.Peak, error };
+        var report = new { connected = phase == "connected", displayed, decoded = decoder?.Decoded, dropped = decoder?.Dropped, decodeErrors = decoder?.Errors, mode = decoder?.Mode, codec, fullRange, videoWidth = lastVideoWidth, videoHeight = lastVideoHeight, resolutionChanges, receiptToPresentMs = latency, attempts, addressMoves, roamReconnects, addressIndex = device is null ? -1 : Array.IndexOf(device.Addresses, currentAddress), restarts = engine?.RestartCount, displayedAfterRestart, audioPackets = audio?.DecodedPackets, audioSamples = audio?.Samples, audioErrors = audio?.Errors, audioCodec = audio?.Codec, audioPeak = audio?.Peak, stressStep, displayedWhileMinimized, displayedAfterRestore, rendererRecoveries, displayedAfterRecovery, error };
         decoder?.Dispose(); audio?.Dispose(); renderer?.Dispose(); timer.Dispose(); roamTimer.Dispose(); lifetime.Dispose();
         if (reportPath is not null) { Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(reportPath))!); await File.WriteAllTextAsync(reportPath, JsonSerializer.Serialize(report)); }
         if (diagnosticSeconds > 0 && (!report.connected || displayed == 0)) Environment.ExitCode = 1;
+        if (args.Contains("--window-stress") && (stressStep < 7 || displayedWhileMinimized != 0 || displayedAfterRestore == 0 || rendererRecoveries == 0 || displayedAfterRecovery == 0)) Environment.ExitCode = 1;
         Close();
     }
 }

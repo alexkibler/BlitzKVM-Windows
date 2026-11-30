@@ -19,6 +19,11 @@ GitHub issue checklists remain the acceptance source of truth.
   modifications were needed. Windows Credential Manager fixture write/read/delete
   passed using an owned temporary entry.
 - GitHub Windows/Linux build and tests passed for commit `08a9e8e`.
+- TLS/password emulator (fixture password only): correct password learned a
+  certificate pin and displayed video (89 decoded / 84 consumed). Wrong password
+  ended `auth_failed` ("authentication failed"); a wrong certificate pin and a wrong
+  device ID each ended `fatal_error` ("TLS certificate changed" / "a different device
+  answers at this address"). All three rejections: not connected, 0 decoded frames.
 
 ## Video and presentation
 
@@ -34,6 +39,9 @@ GitHub issue checklists remain the acceptance source of truth.
 | Pooled newest-frame slow consumer | 120 decoded, 49 hardware / 51 software consumed, 0 errors |
 | Two independent windows | 138 / 140 displayed, both 0 decode errors |
 | Standalone self-contained build | Launched and displayed real-device D3D11VA video |
+| Native resize ×3, minimize/restore, forced renderer loss (D3D11VA) | 0 drawn while minimized, 30 after restore, 1 recovery, 42 after; 0 errors |
+| Same, forced software decode | 0 while minimized, 30 after restore, 1 recovery, 39 after; 0 errors |
+| Two windows, one window's owned helper killed | Crashed window: 1 restart, 159 displayed after; other: 289 displayed, 0 restarts; 0 errors |
 
 Observed receipt-to-present timing was commonly 6–23 ms under normal load. This
 excludes capture, encoding and transport before engine receipt; it is not
@@ -42,8 +50,12 @@ upload to D3D11 textures. Presentation is not zero-copy. Compressed backlog is
 bounded to four units; only the newest decoded frame is retained. NV12 buffers
 use ArrayPool and are returned on replacement/reset/disposal.
 
-Resize/minimize/DPI, lost-device recovery and physical Win-key checks still need
-their final acceptance entry. WARP fallback exists but has not been forced on a
+`--window-stress` resizes, minimizes and restores without activating the window,
+then forces a renderer loss; recovery rebuilds the swap chain, resets the decoder
+and gates pointer capture until a fresh frame is presented. A real GPU device-removed
+event was not induced. Per-monitor DPI changes and physical Win-key checks still
+need their final acceptance entry. The multiwindow check also fixed roaming issuing
+a redundant reconnect while a crashed helper was relaunching. WARP fallback exists but has not been forced on a
 machine without hardware D3D11. Cross-monitor DPI hardware was not available.
 
 ## Input
