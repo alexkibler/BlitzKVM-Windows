@@ -12,5 +12,6 @@ $OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
 if ($LASTEXITCODE -ne 0) { throw "Windows publish failed with exit code $LASTEXITCODE" }
 & (Join-Path $PSScriptRoot 'build-engine.ps1') -Go $Go -OutputDirectory $OutputDirectory
 & (Join-Path $PSScriptRoot 'prepare-native.ps1') -Archive $FfmpegArchive -OutputDirectory $OutputDirectory
+& (Join-Path $PSScriptRoot 'collect-licenses.ps1') -Go $Go -OutputDirectory $OutputDirectory
 Copy-Item -LiteralPath (Join-Path $repo 'README_WINDOWS.md') -Destination $OutputDirectory
 Write-Output "Windows x64 app is ready: $(Join-Path $OutputDirectory 'BlitzKvm.App.exe')"

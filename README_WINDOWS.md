@@ -1,6 +1,6 @@
 # BlitzKVM Windows client
 
-Native Windows 10/11 x64 JetKVM client, planned in C# / .NET 10. This repository is
+Native Windows 10/11 x64 JetKVM client in C# / .NET 10. This repository is
 a fork of [wottpal/blitzkvm](https://github.com/wottpal/blitzkvm). Upstream code and
 history are preserved; Windows development takes place on `windows-client`.
 
@@ -22,6 +22,9 @@ solution, supervised IPC wrapper, console harness and initial Windows video/inpu
 application are implemented. Core tests, emulator connection/input and helper crash
 recovery have run. Real-device H.264 D3D11VA decode and D3D11 presentation have run;
 broader MVP acceptance remains in progress. See the roadmap for current evidence.
+Audio, serial, media upload/cancel/resume, independent session windows and automatic
+address roaming are implemented. [Validation notes](docs/VALIDATION.md) separate
+observed results from remaining manual/hardware and distribution checks.
 
 Engine source is pinned as a submodule at `third_party/blitzkvm`, revision
 `a465c655e9186caf36d02c4ce36cb4f5e12ee7e5`. No engine patch is required.
@@ -60,6 +63,19 @@ If a newer SDK is installed outside PATH, invoke that SDK's `dotnet` executable.
 On Linux/macOS, `sh scripts/build-engine.sh` cross-compiles the Windows helper.
 The output folder can be overridden in either script.
 
+For a self-contained local build (no separate .NET runtime installation needed):
+
+```powershell
+./scripts/build-windows.ps1
+./artifacts/app-win-x64/BlitzKvm.App.exe
+```
+
+`build-windows.ps1` accepts `-Dotnet`, `-Go`, `-FfmpegArchive` and `-OutputDirectory`.
+It publishes win-x64, builds the pinned helper, verifies/copies FFmpeg, and collects
+linked Go, resolved NuGet and .NET runtime notices. Close an app before rebuilding
+its folder, or select another output directory. This produces a local review
+build; native source obligations must be completed before public distribution.
+
 FFmpeg.AutoGen is pinned to **8.1.0**, Vortice bindings to **3.8.3**. Obtain shared
 x64 **FFmpeg 8.1** from [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases).
 The tested LGPL shared archive is `ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip`, SHA-256
@@ -97,6 +113,19 @@ Hardware decode currently downloads NV12 to CPU memory before GPU texture upload
 it does not claim zero-copy presentation. Decode backlog is bounded to four units
 and recovery skips to a requested keyframe.
 
+Devices → New session window opens an independent engine, decoder and input
+capture. Device edits keep an ordered address list; the client probes without
+credentials and roams to a reachable address. It returns to earlier addresses
+only while idle, preserving identity/certificate pins. Authentication, trust and
+another-session errors pause automatic moves. A pinned HTTPS device cannot
+silently fall back to HTTP. No tailnet-specific service is needed for MagicDNS
+names already resolvable by Windows.
+
+Session → Virtual media uploads with progress/cancel and lists/mounts/ejects
+images. Interrupted uploads can resume through the engine. Session → Serial
+console offers extension/baud controls, text terminators and Ctrl+C/D. Closing
+or replacing a session closes its tool windows; closing an upload cancels it.
+
 ## Tests and emulator harness
 
 ```powershell
@@ -109,6 +138,17 @@ input logs use `go run ./test/emulator-serve serve --log-inputs`. (Flags belong 
 the `serve` subcommand, even though running with no subcommand also starts it.)
 `--crash-test` kills only the harness's helper and verifies reconnection. Harness
 input checks require explicit `--emulator-input` and a loopback address on port 8080.
+`--emulator-extras` verifies serial echo and media operations using an owned
+fixture; `--cancel-upload-test` also verifies throttled cancellation/resume. These
+mutation checks require emulator identity and loopback port 8080 or 8084.
+
+The app's `--seconds <n> --report <file>` writes bounded local diagnostic results.
+`--decode-only --view-only` runs a native decoder probe without opening/activating
+a window; `--consume-delay-ms <n>` exercises newest-frame replacement. Use
+`--decode-delay-ms <n>` for deliberate overload and `--inject-decode-error` only
+against a test stream. `--second-address <url>` opens a second independent window
+for emulator checks. Reports may contain diagnostic error text; review before
+sharing and never publish private target information.
 
 Windows-to-WSL testing must use the WSL virtual IPv4 address, with the emulator
 bound to that specific address using `serve --listen <WSL-IP>:8080`; Windows localhost

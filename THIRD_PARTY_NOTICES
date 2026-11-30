@@ -35,12 +35,22 @@ Windows dependencies now referenced by the .NET solution:
 - NAudio.Core / NAudio.Wasapi 3.3.0: MIT, Copyright 2008-2026 Mark Heath;
   full text: windows/licenses/NAudio-MIT.txt.
   Source: https://github.com/naudio/NAudio/tree/v3.3.0
+- SharpGen.Runtime / SharpGen.Runtime.COM 2.4.2-beta: MIT; full copyright
+  and text: windows/licenses/SharpGen-MIT.txt. Package repository revision:
+  https://github.com/SharpGenTools/SharpGenTools/tree/6990bcafe124a4c22515ad19cee5a081da8db67b
+- Vortice.DirectX 3.8.3 and Vortice.Mathematics 2.1.0: MIT, Amer Koleci
+  and Contributors; windows/licenses/Vortice.Windows-MIT.txt.
+- System.Numerics.Tensors 9.0.0 and the self-contained .NET runtime:
+  their packages' LICENSE and THIRD-PARTY-NOTICES are collected during packaging.
 
-Distribution review remains open in GitHub issue #13. Before shipping an engine,
-include license texts for every Go module it links (upstream's license assembly
-workflow is a reference). Before adding more dependencies, pin
+scripts/collect-licenses.ps1 assembles Go-DEPENDENCIES.txt from the actual Windows
+helper dependency graph, including the Go runtime, and Dotnet-DEPENDENCIES.txt
+from resolved NuGet packages and the exact self-contained runtime packs.
+build-windows.ps1 runs it and fails on missing license files or unknown packages
+without embedded license text. Before adding more dependencies, pin
 versions and add their exact applicable license texts/notices. Do not assume an
 arbitrary FFmpeg build has the same license/configuration as another.
 
-Native binaries are not committed. NuGet transitive dependencies, test tooling and
-all Go module notices still need inclusion in any packaged binary distribution.
+Native binaries are not committed. Public distribution review remains open in
+GitHub issue #13, especially corresponding source/build material for the pinned
+FFmpeg distribution and its native dependencies. Test tooling is not shipped.
