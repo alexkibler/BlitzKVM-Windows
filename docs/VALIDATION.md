@@ -90,10 +90,19 @@ machine without hardware D3D11. Cross-monitor DPI hardware was not available.
 
 ## Distribution limits
 
-The local package is self-contained win-x64 and includes the Go engine, pinned
-FFmpeg shared DLLs and principal license texts. The package script also collects
-linked Go dependencies, NuGet transitive notices and exact .NET runtime-pack
-notices. The collector passed using the actual local package graph and runtime.
-FFmpeg source/build material still requires completion before publishing.
-No installer, signing or public binary release has been produced. Saved trust and
-password dialogs were source-reviewed; authentication UI is not automated.
+`scripts/build-ffmpeg.sh` built minimal LGPL-2.1+ FFmpeg 8.1.3 in WSL in about two
+minutes: avcodec-62 (3.6 MB), avutil-60 (0.9 MB), swscale-9 (1.7 MB), importing only
+KERNEL32, bcrypt and UCRT API sets. config.mak showed GPL, version3 and nonfree
+disabled; H.264/HEVC decoders, D3D11VA hwaccels, x86 assembly and w32threads enabled.
+With these DLLs: H.264 hardware 112 / software 119 frames, HEVC hardware 88 / software
+118, 2 resolution changes, injected corruption gave 1 error and recovered via software,
+window stress passed, slow consumer 120 decoded / 81 consumed; otherwise 0 decode
+errors. HEVC hardware dropped 29 compressed units at startup in some runs; the
+third-party archive showed the same 29 on one of two comparison runs.
+
+The `-FfmpegDirectory` self-contained package launched with its bundled engine and
+FFmpeg and decoded via D3D11VA. It carries `licenses/FFmpeg/` and `source/FFmpeg/`
+(tarball plus build script), plus collected Go, NuGet and .NET runtime notices. The
+FFmpeg build has not been repeated on a clean machine. No installer, signing or
+public binary release has been produced. Saved trust and password dialogs were
+source-reviewed; authentication UI is not automated.

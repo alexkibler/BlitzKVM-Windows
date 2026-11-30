@@ -4,7 +4,7 @@
 
 ## Checkpoint — 2026-11-30 (afternoon)
 
-Latest pushed commit: `276f415`. It committed the previously uncommitted renderer recovery/redraw, fresh-session input gating, per-window engine logs and probe diagnostics. It also added `--window-stress` and fixed roaming, which had sent a redundant `reconnect` while a crashed helper was relaunching (plus stale error text after recovery). CI for `276f415` has not been checked (`python .tools/check-ci.py`). App-only change; Core untouched, so the 53/53 Windows/Linux portable results still apply.
+Latest pushed commits: `276f415` (renderer/validation), `9ac9607` (minimal LGPL FFmpeg). It committed the previously uncommitted renderer recovery/redraw, fresh-session input gating, per-window engine logs and probe diagnostics. It also added `--window-stress` and fixed roaming, which had sent a redundant `reconnect` while a crashed helper was relaunching (plus stale error text after recovery). CI for `276f415` has not been checked (`python .tools/check-ci.py`). App-only change; Core untouched, so the 53/53 Windows/Linux portable results still apply.
 
 Implemented: framed IPC, supervised helper/replay, H.264/HEVC D3D11VA/software, newest-only pooled NV12 frames, D3D11 presentation with redraw/recovery, native keyboard/mouse capture, device store/Credential Manager/pinning, independent session windows, Opus/PCMU WASAPI, media upload/cancel/resume, serial console, ordered-address roaming.
 
@@ -20,7 +20,7 @@ Implemented: framed IPC, supervised helper/replay, H.264/HEVC D3D11VA/software, 
 2. #17: manual check that only the focused, captured window sends input with two windows open.
 3. #14: physical listening and output-device hot-swap/reconnect. Playback uses NAudio `WithDefaultDeviceStreamRouting` plus a rebuild on `PlaybackStopped` failure; switching the Windows default output device is a user/system action.
 4. #8: per-monitor DPI change (no second-DPI monitor) and a BT.601 color-bar accuracy check.
-5. #13 distribution: the pinned FFmpeg archive is BtbN "latest" `n8.1.3-1018-g945159fc5b`, LGPLv3 (`--enable-version3`), statically linking ~50 third-party libraries. The exact FFmpeg-Builds recipe commit is not recoverable from the binary, and "latest" assets expire. Before any binary distribution, choose: (a) a reproducible self-built minimal decoder-only LGPL FFmpeg (h264/hevc + d3d11va), so the corresponding source is just the FFmpeg tarball + our configure script, or (b) mirror full source for FFmpeg plus every static dependency. Recommendation: (a). It needs a mingw toolchain (e.g. llvm-mingw in `.tools`, or WSL packages), which requires the user's OK to download/install. No public release is authorized.
+5. #13 distribution: done in `9ac9607`. `scripts/build-ffmpeg.sh` builds the minimal LGPL FFmpeg 8.1.3 (WSL work dir `~/.local/share/blitzkvm-ffmpeg`, Windows copy `windows/native/ffmpeg-minimal`). Package with `build-windows.ps1 -FfmpegDirectory windows/native/ffmpeg-minimal -OutputDirectory artifacts/app-win-x64-lgpl` (built and smoke-tested). Installer/signing only if a release is ever authorized; none is.
 
 ## Tools and reproducible checks
 
