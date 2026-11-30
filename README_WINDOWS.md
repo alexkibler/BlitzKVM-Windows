@@ -81,6 +81,14 @@ quality changes. `--no-quality` permits input without applying stream quality se
 `--software` forces software video decode; `--h264` offers only H.264 for the emulator.
 `BLITZKVM_ENGINE` and `BLITZKVM_FFMPEG` override helper/native library locations.
 
+Audio uses Concentus 2.2.3 (Opus), PCMU decoding and NAudio 3.3.0 WASAPI with a
+small independent RTP reorder buffer. Session → Receive audio receives audio
+already enabled on the device; it does not enable the device's audio setting.
+The separate Turn on device audio action explains that change and reconnects
+only after the user chooses it. View-only mode cannot enable device audio.
+For diagnostics, `--audio --audio-muted` decodes and sends silence to WASAPI;
+it does not change Windows volume settings. Audio stays off by default.
+
 Click inside video to capture; press/release Ctrl+Alt alone to release. The device
 editor offers alternative release gestures. Focus loss and local menus release capture.
 Ctrl+Alt+Del is sent from Session, since Windows reserves the physical sequence.

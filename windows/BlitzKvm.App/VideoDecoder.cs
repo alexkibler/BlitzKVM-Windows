@@ -14,6 +14,7 @@ internal sealed unsafe class VideoDecoder : IDisposable
     private readonly AutoResetEvent available = new(false);
     private readonly Thread thread;
     private readonly bool preferHardware;
+    private readonly int diagnosticDelayMs;
     private volatile bool stopping;
     private bool waitKeyframe = true, flush;
     private long lastRequest;
@@ -32,9 +33,10 @@ internal sealed unsafe class VideoDecoder : IDisposable
     public event Action? KeyframeNeeded;
     public event Action<string>? Diagnostic;
 
-    public VideoDecoder(string nativePath, bool preferHardware = true)
+    public VideoDecoder(string nativePath, bool preferHardware = true, int diagnosticDelayMs = 0)
     {
         this.preferHardware = preferHardware;
+        this.diagnosticDelayMs = Math.Clamp(diagnosticDelayMs, 0, 1000);
         ffmpeg.RootPath = nativePath;
         ffmpeg.av_log_set_level(ffmpeg.AV_LOG_ERROR);
         if (ffmpeg.avcodec_version() >> 16 != 62 || ffmpeg.avutil_version() >> 16 != 60 || ffmpeg.swscale_version() >> 16 != 9)
@@ -81,6 +83,7 @@ internal sealed unsafe class VideoDecoder : IDisposable
                 AccessUnit? unit; bool reset; int epoch;
                 lock (gate) { unit = queue.TryDequeue(out var u) ? u : null; reset = flush; flush = false; epoch = generation; }
                 if (unit is null) { available.WaitOne(100); continue; }
+                if (diagnosticDelayMs > 0) Thread.Sleep(diagnosticDelayMs);
                 try
                 {
                     if (context == null || codec != unit.Codec) Open(unit.Codec);

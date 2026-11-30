@@ -62,7 +62,7 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
                 lastConnect = command with { Id = null }; connected = false; inputEpoch++;
                 connectAckId = id; waitingForConnectAck = true;
             }
-            bool control = command.Cmd is "connect" or "disconnect" or "reconnect" or "requestKeyframe" or "setVideoPaused" or "ping";
+            bool control = command.Cmd is "connect" or "disconnect" or "reconnect" or "requestKeyframe" or "setVideoPaused" or "ping" or "setAudio";
             if (!control && (!connected || viewOnly)) throw new InvalidOperationException("Input/settings require a connected control session");
             if (command.Cmd is "disconnect" or "reconnect") { connected = false; inputEpoch++; }
             if (command.Cmd == "disconnect") lastConnect = null;

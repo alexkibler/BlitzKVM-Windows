@@ -30,16 +30,21 @@ internal sealed class MainForm : Form
     private EngineProcess? engine;
     private KeyboardCapture? keyboard;
     private VideoDecoder? decoder;
+    private AudioPlayer? audio;
+    private bool audioEnabled, enableDeviceAudio;
     private VideoRenderer? renderer;
     private byte buttons;
     private int wheelX, wheelY, attempts;
     private long displayed, lastDisplayCount;
+    private int receivedUnits;
     private double fps, latency, lastFpsTime;
     private string phase = "idle", codec = "—", error = "";
     private string? reportPath;
     private int diagnosticSeconds;
     private readonly ToolStripMenuItem sessionMenu = new("Session");
     private readonly ToolStripMenuItem qualityMenu = new("Quality");
+    private readonly ToolStripMenuItem audioMenu = new("Receive audio") { CheckOnClick = true };
+    private readonly ToolStripMenuItem enableAudioMenu = new("Turn on device audio…");
     private bool ViewOnly => args.Contains("--view-only");
     private string? Value(string key) => args.SkipWhile(a => a != key).Skip(1).FirstOrDefault();
 
@@ -65,6 +70,20 @@ internal sealed class MainForm : Form
         foreach (string level in new[] { "minimal", "low", "balanced", "high", "maximum" })
             qualityMenu.DropDownItems.Add(level, null, async (_, _) => await SetQuality(level));
         sessionMenu.DropDownItems.Add(qualityMenu);
+        audioMenu.Click += async (_, _) =>
+        {
+            ReleaseCapture(); audioEnabled = audioMenu.Checked; audio?.SetEnabled(audioEnabled);
+            await Action(new("setAudio") { Audio = audioEnabled });
+        };
+        enableAudioMenu.Click += async (_, _) =>
+        {
+            ReleaseCapture();
+            if (ViewOnly || device is null) return;
+            if (MessageBox.Show(this, "Turn on the JetKVM's audio setting and reconnect? This changes its saved audio configuration.", "Enable device audio", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            enableDeviceAudio = audioEnabled = audioMenu.Checked = true; audio?.SetEnabled(true);
+            await ConnectDevice(device, password, persistDevice);
+        };
+        sessionMenu.DropDownItems.Add(audioMenu); sessionMenu.DropDownItems.Add(enableAudioMenu);
         sessionMenu.DropDownItems.Add("Release capture", null, (_, _) => ReleaseCapture());
         menu.Items.AddRange([devicesMenu, sessionMenu, new ToolStripLabel("Device:"), selector]);
         selector.SelectedIndexChanged += (_, _) => { if (!connecting) ReleaseCapture(); };
@@ -95,9 +114,13 @@ internal sealed class MainForm : Form
         {
             reportPath = Value("--report"); int.TryParse(Value("--seconds"), out diagnosticSeconds);
             renderer = new(video.Handle, video.Width, video.Height);
-            decoder = new(Value("--ffmpeg") ?? Environment.GetEnvironmentVariable("BLITZKVM_FFMPEG") ?? AppContext.BaseDirectory, !args.Contains("--software"));
+            int.TryParse(Value("--decode-delay-ms"), out int decodeDelay);
+            decoder = new(Value("--ffmpeg") ?? Environment.GetEnvironmentVariable("BLITZKVM_FFMPEG") ?? AppContext.BaseDirectory, !args.Contains("--software"), decodeDelay);
             decoder.KeyframeNeeded += () => { if (engine?.Connected == true) _ = Action(new("requestKeyframe")); };
             decoder.Diagnostic += message => Post(() => error = message);
+            audio = new(args.Contains("--audio-muted"));
+            audioEnabled = audioMenu.Checked = args.Contains("--audio"); audio.SetEnabled(audioEnabled);
+            audio.Diagnostic += message => Post(() => error = message);
             try { devices = await store.LoadAsync(); } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not load devices"); }
             RefreshSelector(); timer.Start();
             if (Value("--address") is { } address)
@@ -145,9 +168,16 @@ internal sealed class MainForm : Form
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BlitzKvm", "logs", $"engine-{selected.Id:N}.log"), ViewOnly);
             engine = current;
             keyboard = new(current, () => { buttons = 0; video.Capture = false; RestoreCursor(); });
-            current.VideoReceived += unit => { if (ReferenceEquals(engine, current)) decoder?.Submit(unit); };
+            current.VideoReceived += unit =>
+            {
+                if (!ReferenceEquals(engine, current)) return;
+                if (args.Contains("--inject-decode-error") && Interlocked.Increment(ref receivedUnits) == 60)
+                    decoder?.Submit(unit with { Keyframe = true, AnnexB = [0, 0, 0, 1, 0xff, 0xff, 0xff] });
+                else decoder?.Submit(unit);
+            };
             current.SnapshotChanged += snap => Post(() => { if (ReferenceEquals(engine, current)) OnSnapshot(snap); });
             current.Restarted += () => Post(() => { ReleaseCapture(); decoder?.Reset(); });
+            current.AudioReceived += packet => { if (ReferenceEquals(engine, current)) audio?.Receive(packet); };
             current.Diagnostic += text => Post(() => error = text);
             await current.StartAsync();
             foreach (string address in selected.Addresses)
@@ -163,7 +193,7 @@ internal sealed class MainForm : Form
                         BaseURL = Device.NormalizeAddress(address), Password = secret, DeviceID = selected.DeviceID, CertSHA256 = selected.CertSHA256,
                         OfferH265 = !args.Contains("--h264"), AutoQuality = !ViewOnly && !args.Contains("--no-quality") && selected.AutoQuality,
                         QualityLevel = ViewOnly || selected.AutoQuality ? null : selected.QualityLevel,
-                        ClientRefresh = false, Audio = false, EnableDeviceAudio = false
+                        ClientRefresh = false, Audio = audioEnabled, EnableDeviceAudio = !ViewOnly && enableDeviceAudio
                     });
                     var snapshot = await reached.Task.WaitAsync(TimeSpan.FromSeconds(18));
                     if (snapshot.Phase == "connected") return;
@@ -181,7 +211,7 @@ internal sealed class MainForm : Form
     private async void OnSnapshot(SessionSnapshot snapshot)
     {
         bool changed = phase != snapshot.Phase; phase = snapshot.Phase;
-        if (phase != "connected") ReleaseCapture();
+        if (phase != "connected") { ReleaseCapture(); if (changed) audio?.Reset(); }
         if (phase == "connected" && device is not null)
         {
             device = device with { DeviceID = snapshot.DeviceID ?? device.DeviceID, CertSHA256 = snapshot.CertSHA256 ?? device.CertSHA256 };
@@ -284,6 +314,7 @@ internal sealed class MainForm : Form
         double now = watch.Elapsed.TotalSeconds;
         if (now - lastFpsTime >= 1) { fps = (displayed - lastDisplayCount) / (now - lastFpsTime); lastDisplayCount = displayed; lastFpsTime = now; }
         sessionMenu.Enabled = engine?.Connected == true; qualityMenu.Enabled = !ViewOnly;
+        enableAudioMenu.Enabled = !ViewOnly;
         status.Text = $"{phase}  |  {codec} {decoder?.Mode}  |  {fps:F1} fps  |  receipt→present {latency:F1} ms  |  {(ViewOnly ? "View only" : keyboard?.Captured == true ? "Captured · release " + device?.ReleaseGesture : "Click video to capture")}  {error}";
         if (diagnosticSeconds > 0 && watch.Elapsed.TotalSeconds >= diagnosticSeconds) Close();
     }
@@ -292,8 +323,8 @@ internal sealed class MainForm : Form
         if (closing) return;
         e.Cancel = true; closing = true; timer.Stop(); ReleaseCapture(); keyboard?.Dispose();
         if (engine is not null) await engine.DisposeAsync();
-        var report = new { connected = phase == "connected", displayed, decoded = decoder?.Decoded, dropped = decoder?.Dropped, decodeErrors = decoder?.Errors, mode = decoder?.Mode, codec, fullRange, receiptToPresentMs = latency, attempts, error };
-        decoder?.Dispose(); renderer?.Dispose(); timer.Dispose();
+        var report = new { connected = phase == "connected", displayed, decoded = decoder?.Decoded, dropped = decoder?.Dropped, decodeErrors = decoder?.Errors, mode = decoder?.Mode, codec, fullRange, receiptToPresentMs = latency, attempts, audioPackets = audio?.DecodedPackets, audioSamples = audio?.Samples, audioErrors = audio?.Errors, audioCodec = audio?.Codec, audioPeak = audio?.Peak, error };
+        decoder?.Dispose(); audio?.Dispose(); renderer?.Dispose(); timer.Dispose();
         if (reportPath is not null) { Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(reportPath))!); await File.WriteAllTextAsync(reportPath, JsonSerializer.Serialize(report)); }
         Close();
     }

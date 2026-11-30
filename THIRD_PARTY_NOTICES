@@ -29,10 +29,16 @@ Windows dependencies now referenced by the .NET solution:
   Exact archive SHA-256 and ABI are documented in README_WINDOWS.md.
   Shared DLLs remain replaceable; source/binary distribution obligations must
   be satisfied before publishing an app bundle.
+- Concentus 2.2.3: BSD-style license with upstream copyright holders retained;
+  full text: windows/licenses/Concentus-BSD.txt.
+  Source: https://github.com/lostromb/concentus
+- NAudio.Core / NAudio.Wasapi 3.3.0: MIT, Copyright 2008-2026 Mark Heath;
+  full text: windows/licenses/NAudio-MIT.txt.
+  Source: https://github.com/naudio/NAudio/tree/v3.3.0
 
 Distribution review remains open in GitHub issue #13. Before shipping an engine,
 include license texts for every Go module it links (upstream's license assembly
-workflow is a reference). Before adding Concentus, NAudio or more dependencies, pin
+workflow is a reference). Before adding more dependencies, pin
 versions and add their exact applicable license texts/notices. Do not assume an
 arbitrary FFmpeg build has the same license/configuration as another.
 
