@@ -1,0 +1,36 @@
+name: Windows client
+on:
+  push:
+    branches: [windows-client]
+    paths: ['windows/**', 'scripts/build-engine.*', 'scripts/prepare-native.ps1', '.github/workflows/windows-client.yml']
+  pull_request:
+    paths: ['windows/**', 'scripts/build-engine.*', 'scripts/prepare-native.ps1', '.github/workflows/windows-client.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet test windows/BlitzKvm.Core.Tests --nologo
+      - if: runner.os == 'Windows'
+        run: dotnet build windows/BlitzKvm.App --nologo
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: third_party/blitzkvm/go.mod
+      - run: sh scripts/build-engine.sh artifacts/engine

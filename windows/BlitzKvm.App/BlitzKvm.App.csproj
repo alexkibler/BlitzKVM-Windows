@@ -14,4 +14,10 @@
     <PackageReference Include="Vortice.D3DCompiler" Version="3.8.3" />
     <PackageReference Include="FFmpeg.AutoGen" Version="8.1.0" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="../licenses/*" Link="licenses/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../THIRD_PARTY_NOTICES" Link="licenses/THIRD_PARTY_NOTICES" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../LICENSE" Link="licenses/Windows-MIT.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../LICENSE" Link="licenses/BlitzKVM-MIT.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>
