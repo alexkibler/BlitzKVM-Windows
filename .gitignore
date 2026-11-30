@@ -50,3 +50,12 @@ __pycache__/
 
 # The owner's engineering plan stays local
 /plans/
+
+# Windows client development (SDKs, native DLLs and generated binaries stay local)
+/.tools/
+/artifacts/
+/windows/**/bin/
+/windows/**/obj/
+/windows/native/
+/TestResults/
+*.user

@@ -1,0 +1,24 @@
+BlitzKVM Windows client
+======================
+
+BlitzKVM: https://github.com/wottpal/blitzkvm
+Pinned engine revision: a465c655e9186caf36d02c4ce36cb4f5e12ee7e5
+License: MIT
+Copyright (c) 2026 Lars Karlslund
+Copyright (c) 2026 Dennis Zoma
+
+The complete original license is preserved at LICENSE and at
+third_party/blitzkvm/LICENSE. The fork retains upstream source and notices;
+the Windows client will reuse its unmodified Go engine via the pinned submodule.
+
+New Windows-specific work: windows/LICENSE (MIT).
+
+Distribution work remains open in GitHub issue #4. Before shipping an engine,
+include license texts for every Go module it links (upstream's license assembly
+workflow is a reference). Before adding/distributing FFmpeg, Vortice.Windows,
+FFmpeg.AutoGen, Concentus, NAudio or their transitive/native dependencies, pin
+versions and add their exact applicable license texts/notices. Do not assume an
+arbitrary FFmpeg build has the same license/configuration as another.
+
+No additional third-party Windows libraries or native multimedia binaries are
+bundled at this initial planning checkpoint.
