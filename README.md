@@ -1,5 +1,11 @@
 # BlitzKVM
 
+> **Windows fork:** Native Windows client development lives on the
+> [`windows-client` branch](https://github.com/alexkibler/BlitzKVM-Windows/tree/windows-client).
+> Start with [Windows setup and status](README_WINDOWS.md), the [implementation plan](docs/PLAN.md),
+> and [roadmap issue #1](https://github.com/alexkibler/BlitzKVM-Windows/issues/1).
+> The Windows application has not been implemented yet. The upstream macOS documentation follows.
+
 A native macOS client for [JetKVM](https://jetkvm.com) devices, built for daily remote work: several devices, reached over a LAN or any VPN (Tailscale is the reference), in long, latency-sensitive sessions. It comes with an optional firmware build for the JetKVM that makes text sharper, input faster and adds stereo audio.
 
 ![BlitzKVM showing a remote Mac: its desktop, menu bar and Dock in a window on this Mac](docs/screenshot.png)
