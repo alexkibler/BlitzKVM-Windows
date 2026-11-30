@@ -14,6 +14,8 @@ if (args.Contains("--fake-engine"))
         if (name == "crash") return 17;
         if (name == "ping") continue; // Deliberately never replies, for supervisor failure tests.
         long id = root.GetProperty("id").GetInt64();
+        if (name == "connect")
+            await output.WriteAsync(Protocol.Encode(FrameType.Event, JsonSerializer.SerializeToUtf8Bytes(new { type = "snapshot", snapshot = new SessionSnapshot { Phase = "connected", HIDReady = true, DeviceID = "stale-session" } })));
         await output.WriteAsync(Protocol.Encode(FrameType.CommandDone, JsonSerializer.SerializeToUtf8Bytes(new { id })));
         if (name == "connect")
             await output.WriteAsync(Protocol.Encode(FrameType.Event, JsonSerializer.SerializeToUtf8Bytes(new { type = "snapshot", snapshot = new SessionSnapshot { Phase = "connected", HIDReady = true, DeviceID = "fake-identity" } })));

@@ -42,6 +42,15 @@ public static class HidKeys
         // Pause has an E1 sequence and PrintScreen has synthetic shift events.
         if (virtualKey == 0x13) return 0x48;
         if (virtualKey == 0x2c) return 0x46;
+        // Some accessibility/input-injection tools report virtual modifiers without a scan code.
+        if (scanCode == 0)
+            return virtualKey switch
+            {
+                0x10 or 0xa0 => 0xe1, 0xa1 => 0xe5,
+                0x11 or 0xa2 => extended ? (byte)0xe4 : (byte)0xe0, 0xa3 => 0xe4,
+                0x12 or 0xa4 => extended ? (byte)0xe6 : (byte)0xe2, 0xa5 => 0xe6,
+                0x5b => 0xe3, 0x5c => 0xe7, _ => 0
+            };
         if (!extended) return scanCode < Basic.Length ? Basic[scanCode] : (byte)0;
         return scanCode switch
         {

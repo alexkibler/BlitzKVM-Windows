@@ -17,7 +17,8 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
     private Task? supervisor;
     private Process? process;
     private EngineCommand? lastConnect;
-    private long commandId, inputEpoch;
+    private long commandId, inputEpoch, connectAckId;
+    private bool waitingForConnectAck;
     private bool connected;
     private int restarts;
     private SessionSnapshot snapshot = new();
@@ -42,9 +43,6 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
     public Task<JsonElement> ConnectAsync(EngineCommand command, CancellationToken token = default)
     {
         if (command.Cmd != "connect") throw new ArgumentException("Expected connect command", nameof(command));
-        if (viewOnly && (command.AutoQuality == true || command.QualityLevel is not null || command.ClientRefresh == true || command.EnableDeviceAudio == true))
-            throw new InvalidOperationException("View-only connection cannot change device settings");
-        lock (gate) { lastConnect = command; connected = false; inputEpoch++; }
         return RunAsync(command, token);
     }
 
@@ -56,6 +54,14 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
         lock (gate)
         {
             if (stop.IsCancellationRequested) throw new ObjectDisposedException(nameof(EngineProcess));
+            if (command.Cmd == "connect")
+            {
+                if (viewOnly && (command.AutoQuality == true || command.QualityLevel is not null || command.ClientRefresh == true || command.EnableDeviceAudio == true))
+                    throw new InvalidOperationException("View-only connection cannot change device settings");
+                _ = Device.NormalizeAddress(command.BaseURL ?? throw new ArgumentException("A device address is required"));
+                lastConnect = command with { Id = null }; connected = false; inputEpoch++;
+                connectAckId = id; waitingForConnectAck = true;
+            }
             bool control = command.Cmd is "connect" or "disconnect" or "reconnect" or "requestKeyframe" or "setVideoPaused" or "ping";
             if (!control && (!connected || viewOnly)) throw new InvalidOperationException("Input/settings require a connected control session");
             if (command.Cmd is "disconnect" or "reconnect") { connected = false; inputEpoch++; }
@@ -122,7 +128,11 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
                     lock (gate)
                     {
                         process = p; outgoing = queue; connected = false; inputEpoch++;
-                        if (lastConnect is not null) queue.Writer.TryWrite(new(Protocol.Command(lastConnect with { Id = Interlocked.Increment(ref commandId) })));
+                        if (lastConnect is not null)
+                        {
+                            connectAckId = Interlocked.Increment(ref commandId); waitingForConnectAck = true;
+                            queue.Writer.TryWrite(new(Protocol.Command(lastConnect with { Id = connectAckId })));
+                        }
                     }
                     workers = [ReadAsync(p.StandardOutput.BaseStream, lifetime.Token), WriteAsync(p.StandardInput.BaseStream, queue.Reader, lifetime.Token), LogAsync(p.StandardError, lifetime.Token)];
                     started.TrySetResult();
@@ -187,6 +197,8 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
                             var next = root.GetProperty("snapshot").Deserialize<SessionSnapshot>() ?? new();
                             lock (gate)
                             {
+                                // The old session may have queued a snapshot before our new connect was read.
+                                if (waitingForConnectAck) continue;
                                 bool now = next.Phase == "connected";
                                 if (now != connected) inputEpoch++;
                                 connected = now; snapshot = next;
@@ -203,6 +215,11 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
                     using (var doc = JsonDocument.Parse(frame.Payload))
                     {
                         var root = doc.RootElement;
+                        if (root.TryGetProperty("id", out var ack))
+                        {
+                            bool failed = root.TryGetProperty("error", out var failure) && !string.IsNullOrEmpty(failure.GetString());
+                            lock (gate) if (ack.GetInt64() == connectAckId && !failed) waitingForConnectAck = false;
+                        }
                         if (root.TryGetProperty("id", out var id) && pending.TryRemove(id.GetInt64(), out var waiter))
                         {
                             if (root.TryGetProperty("error", out var error) && !string.IsNullOrEmpty(error.GetString()))

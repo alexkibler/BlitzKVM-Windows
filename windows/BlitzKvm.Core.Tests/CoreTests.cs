@@ -72,6 +72,8 @@ public sealed class CoreTests
     [InlineData(0x48, false, 0x60)] [InlineData(0x48, true, 0x52)]
     [InlineData(0x1e, false, 4)] [InlineData(0x56, false, 0x64)]
     public void ExtendedPhysicalKeysDoNotAlias(int scan, bool extended, int hid) => Assert.Equal(hid, HidKeys.FromScanCode((uint)scan, extended));
+    [Theory] [InlineData(0xa2, 0xe0)] [InlineData(0xa3, 0xe4)] [InlineData(0xa4, 0xe2)] [InlineData(0xa5, 0xe6)]
+    public void InjectedModifiersWithoutScanCodesStillRelease(int virtualKey, int hid) => Assert.Equal(hid, HidKeys.FromScanCode(0, false, (uint)virtualKey));
     [Fact] public void ReleaseRequiresTheWholeChordAloneAndAllKeysUp()
     {
         var gesture = new CaptureGesture();
@@ -122,7 +124,8 @@ public sealed class CoreTests
         await using var engine = new EngineProcess("unused", "unused.log", true);
         Assert.False(engine.SendInput(Protocol.Key(4, true)));
         await Assert.ThrowsAsync<InvalidOperationException>(() => engine.RunAsync(new("paste") { Text = "test" }));
-        Assert.Throws<InvalidOperationException>(() => { _ = engine.ConnectAsync(new("connect") { AutoQuality = true }); });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => engine.ConnectAsync(new("connect") { AutoQuality = true }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => engine.RunAsync(new("connect") { AutoQuality = true }));
         Assert.Throws<ArgumentException>(() => engine.SendInput(Protocol.Command(new("reboot"))));
     }
 
@@ -135,9 +138,11 @@ public sealed class CoreTests
         await using var engine = new EngineProcess(dotnet, log, viewOnly, [harness, "--fake-engine"]);
         var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seenIdentities = new System.Collections.Concurrent.ConcurrentQueue<string?>();
         engine.SnapshotChanged += snapshot =>
         {
             if (snapshot.Phase != "connected") return;
+            seenIdentities.Enqueue(snapshot.DeviceID);
             if (engine.RestartCount == 0) first.TrySetResult(); else recovered.TrySetResult();
         };
         try
@@ -152,6 +157,7 @@ public sealed class CoreTests
             await recovered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.True(engine.Connected); Assert.Equal(1, engine.RestartCount);
             Assert.Equal("fake-identity", engine.Snapshot.DeviceID);
+            Assert.DoesNotContain("stale-session", seenIdentities);
             await engine.DisposeAsync();
             Assert.DoesNotContain("fake-secret", await File.ReadAllTextAsync(log));
         }
