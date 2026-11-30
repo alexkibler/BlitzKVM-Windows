@@ -70,22 +70,40 @@ For a self-contained local build (no separate .NET runtime installation needed):
 ./artifacts/app-win-x64/BlitzKvm.App.exe
 ```
 
-`build-windows.ps1` accepts `-Dotnet`, `-Go`, `-FfmpegArchive` and `-OutputDirectory`.
-It publishes win-x64, builds the pinned helper, verifies/copies FFmpeg, and collects
-linked Go, resolved NuGet and .NET runtime notices. Close an app before rebuilding
-its folder, or select another output directory. This produces a local review
-build; native source obligations must be completed before public distribution.
+`build-windows.ps1` accepts `-Dotnet`, `-Go`, `-FfmpegDirectory`, `-FfmpegArchive` and
+`-OutputDirectory`. It publishes win-x64, builds the pinned helper, verifies/copies
+FFmpeg, and collects linked Go, resolved NuGet and .NET runtime notices. Close an app
+before rebuilding its folder, or select another output directory. No installer,
+signing or public release has been produced.
 
-FFmpeg.AutoGen is pinned to **8.1.0**, Vortice bindings to **3.8.3**. Obtain shared
-x64 **FFmpeg 8.1** from [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases).
-The tested LGPL shared archive is `ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip`, SHA-256
-`7f94eabdb39b346b705bd10a1f72c4327a7c7c026cbd5c20a2b0f019a30b5f59`.
-`prepare-native.ps1` downloads and verifies that exact content, copies DLLs and
-the supplied LGPL license to the output folder. Its download URL is mutable: if
-the hash changes, it deliberately fails. Use `-Archive <path>` with the tested
-archive, or review a new build and update the pin explicitly. Do not bypass the hash.
-Required ABI: avcodec-62.dll, avutil-60.dll and swscale-9.dll, plus their DLL
-dependencies from the same shared distribution. The runtime validates major ABIs.
+FFmpeg.AutoGen is pinned to **8.1.0**, Vortice bindings to **3.8.3**. Required ABI:
+avcodec-62.dll, avutil-60.dll and swscale-9.dll; the runtime validates major ABIs.
+
+**Redistributable FFmpeg (use for any package others receive).** Build the minimal
+LGPL-2.1+ FFmpeg 8.1.3 on x86_64 Linux or WSL, then package with it:
+
+```bash
+scripts/build-ffmpeg.sh /mnt/c/path/to/repo/windows/native/ffmpeg-minimal
+```
+
+```powershell
+./scripts/build-windows.ps1 -FfmpegDirectory windows/native/ffmpeg-minimal -OutputDirectory artifacts/app-win-x64-lgpl
+```
+
+The script downloads pinned, SHA-256-verified FFmpeg 8.1.3 (release-key signed),
+NASM 3.02 and llvm-mingw 20261117 into `~/.local/share/blitzkvm-ffmpeg`, installs
+nothing system-wide, and builds only the H.264/HEVC decoders, D3D11VA and swscale with
+no external libraries. It refuses GPL or nonfree configurations. The resulting DLLs
+import only Windows system/UCRT libraries. Packaging copies the LGPL text, FFmpeg
+`LICENSE.md` and `BUILD-INFO.txt` to `licenses/FFmpeg/` and the release tarball plus
+build script to `source/FFmpeg/`, so the corresponding source travels with the binaries.
+
+**Local review only.** Without `-FfmpegDirectory`, `prepare-native.ps1` uses the
+third-party FFmpeg-Builds archive `ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip`
+(SHA-256 `7f94eabdb39b346b705bd10a1f72c4327a7c7c026cbd5c20a2b0f019a30b5f59`). That
+LGPLv3 build statically links many third-party libraries and its exact recipe commit
+is not recorded, so it is not redistributed. Its "latest" URL is mutable; the hash
+check deliberately fails if the content changes.
 No FFmpeg native binaries are committed. See THIRD_PARTY_NOTICES before distribution.
 
 For a direct development connection, pass `--address http://192.168.1.40`.

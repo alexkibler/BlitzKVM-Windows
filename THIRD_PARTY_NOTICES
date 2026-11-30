@@ -21,14 +21,15 @@ Windows dependencies now referenced by the .NET solution:
 - Vortice.Direct3D11 / DXGI / D3DCompiler 3.8.3: MIT, Copyright (c) Amer
   Koleci and Contributors. Full text: windows/licenses/Vortice.Windows-MIT.txt.
   Source: https://github.com/amerkoleci/Vortice.Windows
-- FFmpeg 8.1 shared LGPL build (native binaries downloaded separately):
-  LGPL-3.0; full LGPL and incorporated GPL texts in windows/licenses/.
-  Source: https://github.com/FFmpeg/FFmpeg/tree/n8.1
-  Build recipes/source dependency references:
-  https://github.com/FFmpeg-Builds/FFmpeg-Builds
-  Exact archive SHA-256 and ABI are documented in README_WINDOWS.md.
-  Shared DLLs remain replaceable; source/binary distribution obligations must
-  be satisfied before publishing an app bundle.
+- FFmpeg 8.1.3 (avcodec-62, avutil-60, swscale-9): LGPL-2.1-or-later,
+  Copyright (c) 2000-2026 the FFmpeg developers. Built by scripts/build-ffmpeg.sh
+  from the unmodified, signature-verified release tarball with only the H.264/HEVC
+  decoders, D3D11VA and swscale; no GPL, version 3, nonfree or third-party
+  libraries. Packages include licenses/FFmpeg/ (LGPL text, FFmpeg LICENSE.md,
+  BUILD-INFO.txt with the exact configure line and toolchain hashes) and the
+  complete corresponding source in source/FFmpeg/ (release tarball plus build
+  script). The DLLs are dynamically loaded and replaceable by the user.
+  Source: https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz
 - Concentus 2.2.3: BSD-style license with upstream copyright holders retained;
   full text: windows/licenses/Concentus-BSD.txt.
   Source: https://github.com/lostromb/concentus
@@ -51,6 +52,8 @@ without embedded license text. Before adding more dependencies, pin
 versions and add their exact applicable license texts/notices. Do not assume an
 arbitrary FFmpeg build has the same license/configuration as another.
 
-Native binaries are not committed. Public distribution review remains open in
-GitHub issue #13, especially corresponding source/build material for the pinned
-FFmpeg distribution and its native dependencies. Test tooling is not shipped.
+Native binaries are not committed. Packages for others must use
+build-windows.ps1 -FfmpegDirectory with a scripts/build-ffmpeg.sh build; the
+third-party FFmpeg-Builds archive path is for local review only. No installer,
+signing or public release has been produced (GitHub issue #13). Test tooling is
+not shipped.
