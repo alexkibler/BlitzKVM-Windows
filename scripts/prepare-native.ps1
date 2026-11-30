@@ -1,4 +1,4 @@
-param([string]$Archive, [string]$Configuration = 'Debug')
+param([string]$Archive, [string]$Configuration = 'Debug', [string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $expected = '7f94eabdb39b346b705bd10a1f72c4327a7c7c026cbd5c20a2b0f019a30b5f59'
@@ -15,7 +15,7 @@ if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvariant
 }
 Expand-Archive -LiteralPath $Archive -DestinationPath $native -Force
 $dist = Join-Path $native 'ffmpeg-n8.1-latest-win64-lgpl-shared-8.1'
-$output = Join-Path $repo "windows/BlitzKvm.App/bin/$Configuration/net10.0-windows"
+$output = if ($OutputDirectory) { [System.IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $repo "windows/BlitzKvm.App/bin/$Configuration/net10.0-windows" }
 New-Item -ItemType Directory -Force $output | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $dist 'bin') -Filter '*.dll' | Copy-Item -Destination $output
 $licenses = Join-Path $output 'licenses/FFmpeg'

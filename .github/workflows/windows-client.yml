@@ -2,9 +2,9 @@ name: Windows client
 on:
   push:
     branches: [windows-client]
-    paths: ['windows/**', 'scripts/build-engine.*', 'scripts/prepare-native.ps1', '.github/workflows/windows-client.yml']
+    paths: ['windows/**', 'scripts/build-engine.*', 'scripts/build-windows.ps1', 'scripts/prepare-native.ps1', '.github/workflows/windows-client.yml']
   pull_request:
-    paths: ['windows/**', 'scripts/build-engine.*', 'scripts/prepare-native.ps1', '.github/workflows/windows-client.yml']
+    paths: ['windows/**', 'scripts/build-engine.*', 'scripts/build-windows.ps1', 'scripts/prepare-native.ps1', '.github/workflows/windows-client.yml']
   workflow_dispatch:
 permissions:
   contents: read

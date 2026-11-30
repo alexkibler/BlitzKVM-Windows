@@ -64,6 +64,15 @@ try
             engine.SendInput(Protocol.Wheel(1, -1));
             await Task.Delay(100, cancellation.Token);
             await engine.ReleaseAllAsync();
+            foreach (byte key in new byte[] { 0xe0, 0xe2, 0x4c }) engine.SendInput(Protocol.Key(key, true));
+            await Task.Delay(120, cancellation.Token);
+            foreach (byte key in new byte[] { 0x4c, 0xe2, 0xe0 }) engine.SendInput(Protocol.Key(key, false));
+            await Task.Delay(50, cancellation.Token); await engine.ReleaseAllAsync();
+            await engine.RunAsync(new("paste") { Text = "BlitzKVM test" }, cancellation.Token);
+            await engine.RunAsync(new("requestKeyframe"), cancellation.Token);
+            foreach (string level in new[] { "minimal", "low", "balanced", "high", "maximum" }) await engine.RunAsync(new("setQualityLevel") { QualityLevel = level }, cancellation.Token);
+            await engine.RunAsync(new("setAutoQuality") { AutoQuality = true }, cancellation.Token);
+            Console.WriteLine("cadPasteKeyframeQualityCommands=passed");
         }
         if (args.Contains("--crash-test") && units > 5 && !crashed)
         {

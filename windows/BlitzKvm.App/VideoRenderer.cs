@@ -25,8 +25,10 @@ internal sealed unsafe class VideoRenderer : IDisposable
 
     public VideoRenderer(nint hwnd, int width, int height)
     {
-        D3D11CreateDevice(nint.Zero, DriverType.Hardware, DeviceCreationFlags.BgraSupport,
-            [FeatureLevel.Level_11_1, FeatureLevel.Level_11_0], out device, out _, out context).CheckError();
+        if (D3D11CreateDevice(nint.Zero, DriverType.Hardware, DeviceCreationFlags.BgraSupport,
+            [FeatureLevel.Level_11_1, FeatureLevel.Level_11_0], out device, out _, out context).Failure)
+            D3D11CreateDevice(nint.Zero, DriverType.Warp, DeviceCreationFlags.BgraSupport,
+                [FeatureLevel.Level_11_1, FeatureLevel.Level_11_0], out device, out _, out context).CheckError();
         using var factory = CreateDXGIFactory2<IDXGIFactory2>(false);
         swap = factory.CreateSwapChainForHwnd(device, hwnd, new SwapChainDescription1
         {

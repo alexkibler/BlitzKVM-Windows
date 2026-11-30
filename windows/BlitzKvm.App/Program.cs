@@ -5,6 +5,11 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Contains("--decode-only"))
+        {
+            Environment.ExitCode = VideoProbe.RunAsync(args).GetAwaiter().GetResult();
+            return;
+        }
         ApplicationConfiguration.Initialize();
         Application.Run(new SessionContext(args));
     }

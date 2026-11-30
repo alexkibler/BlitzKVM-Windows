@@ -1,10 +1,33 @@
 using BlitzKvm.Core;
 using FFmpeg.AutoGen;
 using System.Runtime.InteropServices;
+using System.Buffers;
 
 namespace BlitzKvm.App;
 
-internal sealed record DecodedVideo(int Width, int Height, byte[] Y, byte[] UV, bool FullRange, AccessUnit Unit, bool Hardware);
+internal sealed class DecodedVideo : IDisposable
+{
+    public int Width { get; }
+    public int Height { get; }
+    public byte[] Y { get; }
+    public byte[] UV { get; }
+    public bool FullRange { get; }
+    public AccessUnit Unit { get; }
+    public bool Hardware { get; }
+    private int disposed;
+    public DecodedVideo(int width, int height, bool fullRange, AccessUnit unit, bool hardware)
+    {
+        Width = width; Height = height; FullRange = fullRange; Unit = unit; Hardware = hardware;
+        Y = ArrayPool<byte>.Shared.Rent(width * height);
+        try { UV = ArrayPool<byte>.Shared.Rent(width * height / 2); }
+        catch { ArrayPool<byte>.Shared.Return(Y); throw; }
+    }
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        ArrayPool<byte>.Shared.Return(Y); ArrayPool<byte>.Shared.Return(UV);
+    }
+}
 
 /// <summary>Bounded compressed input, newest-only output. Native state belongs to the worker.</summary>
 internal sealed unsafe class VideoDecoder : IDisposable
@@ -63,7 +86,7 @@ internal sealed unsafe class VideoDecoder : IDisposable
     public DecodedVideo? TakeLatest() => Interlocked.Exchange(ref latest, null);
     public void Reset()
     {
-        lock (gate) { queue.Clear(); waitKeyframe = flush = true; generation++; Interlocked.Exchange(ref latest, null); }
+        lock (gate) { queue.Clear(); waitKeyframe = flush = true; generation++; Interlocked.Exchange(ref latest, null)?.Dispose(); }
         RequestKeyframe();
     }
     private void RequestKeyframe()
@@ -103,6 +126,7 @@ internal sealed unsafe class VideoDecoder : IDisposable
         catch (Exception ex) { Diagnostic?.Invoke("Video worker stopped: " + ex.Message); }
         finally
         {
+            Interlocked.Exchange(ref latest, null)?.Dispose();
             CloseCodec();
             var p = packet; ffmpeg.av_packet_free(&p);
             var f = frame; ffmpeg.av_frame_free(&f); f = transfer; ffmpeg.av_frame_free(&f); f = nv12; ffmpeg.av_frame_free(&f);
@@ -160,17 +184,22 @@ internal sealed unsafe class VideoDecoder : IDisposable
                 Check(ffmpeg.sws_scale(scaler, source->data, source->linesize, 0, h, nv12->data, nv12->linesize));
                 source = nv12;
             }
-            var y = new byte[w * h]; var uv = new byte[w * h / 2];
-            for (int row = 0; row < h; row++) Marshal.Copy((nint)(source->data[0] + row * source->linesize[0]), y, row * w, w);
-            for (int row = 0; row < h / 2; row++) Marshal.Copy((nint)(source->data[1] + row * source->linesize[1]), uv, row * w, w);
-            lock (gate)
+            var image = new DecodedVideo(w, h, full, unit, hw);
+            bool handedOff = false;
+            try
             {
-                if (epoch == generation && !stopping)
+                for (int row = 0; row < h; row++) Marshal.Copy((nint)(source->data[0] + row * source->linesize[0]), image.Y, row * w, w);
+                for (int row = 0; row < h / 2; row++) Marshal.Copy((nint)(source->data[1] + row * source->linesize[1]), image.UV, row * w, w);
+                lock (gate)
                 {
-                    Interlocked.Exchange(ref latest, new(w, h, y, uv, full, unit, hw));
-                    Interlocked.Increment(ref Decoded); Mode = hw ? "D3D11VA" : "Software";
+                    if (epoch == generation && !stopping)
+                    {
+                        Interlocked.Exchange(ref latest, image)?.Dispose(); handedOff = true;
+                        Interlocked.Increment(ref Decoded); Mode = hw ? "D3D11VA" : "Software";
+                    }
                 }
             }
+            finally { if (!handedOff) image.Dispose(); }
             ffmpeg.av_frame_unref(frame);
         }
     }

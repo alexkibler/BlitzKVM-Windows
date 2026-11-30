@@ -63,6 +63,7 @@ internal sealed class MainForm : Form
     public MainForm(string[] args)
     {
         this.args = args;
+        AutoScaleMode = AutoScaleMode.Dpi;
         Text = "BlitzKVM Windows"; ClientSize = new(1152, 760); MinimumSize = new(640, 400);
         var menu = new MenuStrip();
         var devicesMenu = new ToolStripMenuItem("Devices");
@@ -188,6 +189,7 @@ internal sealed class MainForm : Form
             selected = selected with { Addresses = selected.Addresses.Select(Device.NormalizeAddress).ToArray() };
             if (device?.Id != selected.Id) { roaming = new(); pendingPassword = null; enableDeviceAudio = false; }
             device = selected; password = secret; persistDevice = persist;
+            Text = "BlitzKVM Windows — " + selected.Name;
             var current = new EngineProcess(Value("--engine") ?? Environment.GetEnvironmentVariable("BLITZKVM_ENGINE") ?? Path.Combine(AppContext.BaseDirectory, "blitzkvm-engine.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BlitzKvm", "logs", $"engine-{selected.Id:N}.log"), ViewOnly);
             engine = current;
@@ -345,6 +347,7 @@ internal sealed class MainForm : Form
     {
         if (engine?.Connected != true || ViewOnly || renderer is null) return;
         var rect = renderer.Layout;
+        if (down && !rect.Contains(e.X, e.Y)) return;
         if (down && rect.Contains(e.X, e.Y))
         {
             try { video.Focus(); keyboard?.Capture(device?.ReleaseGesture ?? ReleaseGesture.ControlAlt); }
@@ -372,7 +375,8 @@ internal sealed class MainForm : Form
     }
     private void TickVideo()
     {
-        if (decoder?.TakeLatest() is { } frame && renderer is not null && WindowState != FormWindowState.Minimized)
+        using var frame = decoder?.TakeLatest();
+        if (frame is not null && renderer is not null && WindowState != FormWindowState.Minimized)
         {
             try
             {
@@ -400,6 +404,7 @@ internal sealed class MainForm : Form
         var report = new { connected = phase == "connected", displayed, decoded = decoder?.Decoded, dropped = decoder?.Dropped, decodeErrors = decoder?.Errors, mode = decoder?.Mode, codec, fullRange, videoWidth = lastVideoWidth, videoHeight = lastVideoHeight, resolutionChanges, receiptToPresentMs = latency, attempts, addressMoves, roamReconnects, addressIndex = device is null ? -1 : Array.IndexOf(device.Addresses, currentAddress), restarts = engine?.RestartCount, audioPackets = audio?.DecodedPackets, audioSamples = audio?.Samples, audioErrors = audio?.Errors, audioCodec = audio?.Codec, audioPeak = audio?.Peak, error };
         decoder?.Dispose(); audio?.Dispose(); renderer?.Dispose(); timer.Dispose(); roamTimer.Dispose(); lifetime.Dispose();
         if (reportPath is not null) { Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(reportPath))!); await File.WriteAllTextAsync(reportPath, JsonSerializer.Serialize(report)); }
+        if (diagnosticSeconds > 0 && (!report.connected || displayed == 0)) Environment.ExitCode = 1;
         Close();
     }
 }
