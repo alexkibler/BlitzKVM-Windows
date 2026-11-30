@@ -19,7 +19,8 @@ if (args.Contains("--fake-engine"))
         await output.WriteAsync(Protocol.Encode(FrameType.CommandDone, JsonSerializer.SerializeToUtf8Bytes(new { id })));
         if (name == "connect")
             await output.WriteAsync(Protocol.Encode(FrameType.Event, JsonSerializer.SerializeToUtf8Bytes(new { type = "snapshot", snapshot = new SessionSnapshot { Phase = "connected", HIDReady = true, DeviceID = "fake-identity" } })));
-        if (name == "disconnect") return 0;
+        if (name == "disconnect")
+            await output.WriteAsync(Protocol.Encode(FrameType.Event, JsonSerializer.SerializeToUtf8Bytes(new { type = "snapshot", snapshot = new SessionSnapshot { Phase = "connected", HIDReady = true, DeviceID = "stale-after-disconnect" } })));
         await output.FlushAsync();
     }
     return 0;

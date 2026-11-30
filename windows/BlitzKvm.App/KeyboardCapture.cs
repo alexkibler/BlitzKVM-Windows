@@ -12,6 +12,8 @@ internal sealed class KeyboardCapture(EngineProcess engine, Action released) : I
     private readonly HashSet<byte> held = [];
     private CaptureGesture gesture = new();
     public bool Captured => hook != 0;
+    public bool HasHeldKeys => held.Count != 0;
+    public event Action? InputActivity;
 
     public void Capture(ReleaseGesture releaseGesture)
     {
@@ -32,6 +34,7 @@ internal sealed class KeyboardCapture(EngineProcess engine, Action released) : I
             bool down = message == 0x100 || message == 0x104;
             bool up = message == 0x101 || message == 0x105;
             if (!down && !up) return CallNextHookEx(hook, code, message, data);
+            InputActivity?.Invoke();
             uint scan = key.ScanCode;
             bool extended = (key.Flags & 1) != 0;
             if (scan == 0)

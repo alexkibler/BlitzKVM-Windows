@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using BlitzKvm.Core;
+using System.Net.NetworkInformation;
 
 namespace BlitzKvm.App;
 
@@ -21,12 +22,19 @@ internal sealed class MainForm : Form
     private readonly ToolStripStatusLabel status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
     private readonly ToolStripComboBox selector = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 190 };
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 8 };
+    private readonly System.Windows.Forms.Timer roamTimer = new() { Interval = 1000 };
+    private readonly CancellationTokenSource lifetime = new();
+    private AddressRoaming roaming = new();
+    private bool probing;
+    private string? currentAddress;
+    private long lastInput = Environment.TickCount64, connectionVersion;
     private readonly DeviceStore store = new(DeviceStore.DefaultPath);
     private readonly Stopwatch watch = Stopwatch.StartNew();
     private List<Device> devices = [];
     private Device? device;
     private bool persistDevice, connecting, closing, cursorHidden, fullRange;
-    private string? password, pendingPassword;
+    private string? password;
+    private PendingCredential? pendingPassword;
     private EngineProcess? engine;
     private KeyboardCapture? keyboard;
     private VideoDecoder? decoder;
@@ -38,6 +46,7 @@ internal sealed class MainForm : Form
     private long displayed, lastDisplayCount;
     private int receivedUnits;
     private int lastVideoWidth, lastVideoHeight, resolutionChanges;
+    private int addressMoves, roamReconnects;
     private double fps, latency, lastFpsTime;
     private string phase = "idle", codec = "—", error = "";
     private string? reportPath;
@@ -62,12 +71,12 @@ internal sealed class MainForm : Form
         devicesMenu.DropDownItems.Add("Connect", null, async (_, _) => await ConnectSelected());
         devicesMenu.DropDownItems.Add("New session window", null, (_, _) => { ReleaseCapture(); NewWindowRequested?.Invoke(); });
         devicesMenu.DropDownItems.Add("Disconnect", null, async (_, _) => { ReleaseCapture(); if (engine is not null) await Action(new("disconnect")); });
-        sessionMenu.DropDownItems.Add("Send Ctrl+Alt+Del", null, async (_, _) => await SendCad());
+        sessionMenu.DropDownItems.Add("Send Ctrl+Alt+Del", null, async (_, _) => await SendCad()).Tag = "control";
         sessionMenu.DropDownItems.Add("Paste as keystrokes…", null, async (_, _) =>
         {
             ReleaseCapture(); var text = Dialogs.Text(this, "Paste as keystrokes", "Text to type on the remote computer");
             if (text is not null) { var result = await Action(new("paste") { Text = text }); if (result is { } r && r.TryGetProperty("invalid", out var invalid)) MessageBox.Show(this, "Characters not typed: " + invalid.GetString(), "Paste"); }
-        });
+        }).Tag = "control";
         sessionMenu.DropDownItems.Add("Request keyframe", null, async (_, _) => await Action(new("requestKeyframe")));
         sessionMenu.DropDownItems.Add("Reconnect", null, async (_, _) => { if (device is not null) await ConnectDevice(device, password, persistDevice); });
         qualityMenu.DropDownItems.Add("Auto", null, async (_, _) => await SetQuality(null));
@@ -88,8 +97,8 @@ internal sealed class MainForm : Form
             await ConnectDevice(device, password, persistDevice);
         };
         sessionMenu.DropDownItems.Add(audioMenu); sessionMenu.DropDownItems.Add(enableAudioMenu);
-        sessionMenu.DropDownItems.Add("Virtual media…", null, (_, _) => ShowTool(e => new MediaForm(e)));
-        sessionMenu.DropDownItems.Add("Serial console…", null, (_, _) => ShowTool(e => new SerialForm(e)));
+        sessionMenu.DropDownItems.Add("Virtual media…", null, (_, _) => ShowTool(e => new MediaForm(e))).Tag = "control";
+        sessionMenu.DropDownItems.Add("Serial console…", null, (_, _) => ShowTool(e => new SerialForm(e))).Tag = "control";
         sessionMenu.DropDownItems.Add("Release capture", null, (_, _) => ReleaseCapture());
         menu.Items.AddRange([devicesMenu, sessionMenu, new ToolStripLabel("Device:"), selector]);
         selector.SelectedIndexChanged += (_, _) => { if (!connecting) ReleaseCapture(); };
@@ -106,6 +115,8 @@ internal sealed class MainForm : Form
         video.HorizontalWheel = delta => Wheel(delta, true);
         Deactivate += (_, _) => ReleaseCapture();
         timer.Tick += (_, _) => TickVideo();
+        roamTimer.Tick += async (_, _) => await Roam();
+        NetworkChange.NetworkAddressChanged += NetworkChanged;
         Shown += async (_, _) => await Initialize();
         FormClosing += OnClosing;
     }
@@ -128,8 +139,12 @@ internal sealed class MainForm : Form
             audioEnabled = audioMenu.Checked = args.Contains("--audio"); audio.SetEnabled(audioEnabled);
             audio.Diagnostic += message => Post(() => error = message);
             try { devices = await store.LoadAsync(); } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not load devices"); }
-            RefreshSelector(); timer.Start();
-            if (Value("--address") is { } address)
+            RefreshSelector(); timer.Start(); roamTimer.Start();
+            if (Value("--addresses") is { } addressList)
+            {
+                await ConnectDevice(new Device { Name = "JetKVM", Addresses = addressList.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Device.NormalizeAddress).ToArray() }, Environment.GetEnvironmentVariable("BLITZKVM_PASSWORD"), false);
+            }
+            else if (Value("--address") is { } address)
             {
                 await ConnectDevice(new Device { Name = "JetKVM", Addresses = [Device.NormalizeAddress(address)] }, Environment.GetEnvironmentVariable("BLITZKVM_PASSWORD"), false);
             }
@@ -150,7 +165,7 @@ internal sealed class MainForm : Form
         var edited = Dialogs.EditDevice(this, old);
         if (edited is null) return;
         if (old is null) devices.Add(edited); else devices[devices.IndexOf(old)] = edited;
-        try { await store.SaveAsync(devices); RefreshSelector(); selector.SelectedIndex = devices.FindIndex(d => d.Id == edited.Id); }
+        try { await store.UpsertAsync(edited); devices = await store.LoadAsync(); RefreshSelector(); selector.SelectedIndex = devices.FindIndex(d => d.Id == edited.Id); }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not save devices"); }
     }
     private async Task ConnectSelected()
@@ -161,20 +176,23 @@ internal sealed class MainForm : Form
         try { saved = Credentials.Read(selected.Id); } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Credential Manager"); return; }
         await ConnectDevice(selected, saved, true);
     }
-    private async Task ConnectDevice(Device selected, string? secret, bool persist)
+    private async Task ConnectDevice(Device selected, string? secret, bool persist, string? preferredAddress = null)
     {
         if (connecting || closing) return;
-        connecting = true; ReleaseCapture(); decoder?.Reset(); error = "";
+        connecting = true; connectionVersion++; ReleaseCapture(); decoder?.Reset(); error = ""; phase = "connecting";
         try
         {
             keyboard?.Dispose(); keyboard = null;
             foreach (var window in toolWindows.ToArray()) window.Close();
             if (engine is not null) { var previous = engine; engine = null; await previous.DisposeAsync(); }
+            selected = selected with { Addresses = selected.Addresses.Select(Device.NormalizeAddress).ToArray() };
+            if (device?.Id != selected.Id) { roaming = new(); pendingPassword = null; enableDeviceAudio = false; }
             device = selected; password = secret; persistDevice = persist;
             var current = new EngineProcess(Value("--engine") ?? Environment.GetEnvironmentVariable("BLITZKVM_ENGINE") ?? Path.Combine(AppContext.BaseDirectory, "blitzkvm-engine.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BlitzKvm", "logs", $"engine-{selected.Id:N}.log"), ViewOnly);
             engine = current;
             keyboard = new(current, () => { buttons = 0; video.Capture = false; RestoreCursor(); });
+            keyboard.InputActivity += () => lastInput = Environment.TickCount64;
             current.VideoReceived += unit =>
             {
                 if (!ReferenceEquals(engine, current)) return;
@@ -187,8 +205,11 @@ internal sealed class MainForm : Form
             current.AudioReceived += packet => { if (ReferenceEquals(engine, current)) audio?.Receive(packet); };
             current.Diagnostic += text => Post(() => error = text);
             await current.StartAsync();
-            foreach (string address in selected.Addresses)
+            IEnumerable<string> ordered = roaming.Order(selected.Addresses, Environment.TickCount64);
+            if (preferredAddress is not null) ordered = new[] { preferredAddress }.Concat(ordered.Where(a => a != preferredAddress));
+            foreach (string address in ordered)
             {
+                currentAddress = address;
                 attempts++;
                 var reached = new TaskCompletionSource<SessionSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
                 void Observe(SessionSnapshot s) { if (s.Phase is "connected" or "auth_failed" or "fatal_error" or "other_session") reached.TrySetResult(s); }
@@ -207,7 +228,11 @@ internal sealed class MainForm : Form
                     // Stop address fallback on authentication/identity/trust failures.
                     return;
                 }
-                catch (TimeoutException) { error = "Address timed out; trying next configured address"; }
+                catch (TimeoutException)
+                {
+                    if (await AddressProbe.AnswersAsync(address, selected.DeviceID, selected.CertSHA256, lifetime.Token)) roaming.Failed(address, Environment.TickCount64);
+                    error = "Address timed out; trying next configured address";
+                }
                 finally { current.SnapshotChanged -= Observe; }
             }
             await current.RunAsync(new("disconnect")); error = "None of the configured addresses connected";
@@ -226,9 +251,14 @@ internal sealed class MainForm : Form
             {
                 if (persistDevice)
                 {
-                    if (pendingPassword is not null) { Credentials.Write(device.Id, pendingPassword); pendingPassword = null; }
+                    if (pendingPassword?.ForAuthenticatedConnection(device.Id, password, snapshot.Phase) is { } acceptedPassword) Credentials.Write(device.Id, acceptedPassword);
+                    pendingPassword = null;
                     int index = devices.FindIndex(d => d.Id == device.Id);
-                    if (index >= 0 && devices[index] != device) { devices[index] = device; await store.SaveAsync(devices); }
+                    if (index >= 0 && devices[index] != device)
+                    {
+                        var trusted = device; devices[index] = trusted;
+                        await store.UpdateAsync(trusted.Id, d => d with { DeviceID = trusted.DeviceID, CertSHA256 = trusted.CertSHA256 });
+                    }
                 }
             }
             catch (Exception ex) { error = "Could not save trusted device: " + ex.Message; }
@@ -237,7 +267,7 @@ internal sealed class MainForm : Form
         if (phase == "auth_failed" && !snapshot.Status.Contains("locked", StringComparison.OrdinalIgnoreCase))
         {
             var text = Dialogs.Text(this, "Device password", "Enter the JetKVM access password", true);
-            if (text is not null) { password = text; pendingPassword = text; await WaitAndReconnect(); }
+            if (text is not null) { password = text; pendingPassword = new(device.Id, text); await WaitAndReconnect(); }
         }
         else if (phase == "fatal_error")
         {
@@ -262,18 +292,19 @@ internal sealed class MainForm : Form
     private async Task SetQuality(string? level)
     {
         if (ViewOnly || device is null || engine?.Connected != true) return;
+        var session = engine; var selectedId = device.Id;
         ReleaseCapture();
-        await Action(level is null ? new("setAutoQuality") { AutoQuality = true } : new("setQualityLevel") { QualityLevel = level });
+        if (await Action(level is null ? new("setAutoQuality") { AutoQuality = true } : new("setQualityLevel") { QualityLevel = level }) is null || !ReferenceEquals(session, engine) || device?.Id != selectedId) return;
         device = device with { AutoQuality = level is null, QualityLevel = level };
-        if (persistDevice) { int i = devices.FindIndex(d => d.Id == device.Id); if (i >= 0) devices[i] = device; try { await store.SaveAsync(devices); } catch (Exception ex) { error = ex.Message; } }
+        if (persistDevice) { int i = devices.FindIndex(d => d.Id == device.Id); if (i >= 0) devices[i] = device; try { await store.UpdateAsync(device.Id, d => d with { AutoQuality = level is null, QualityLevel = level }); } catch (Exception ex) { error = ex.Message; } }
     }
     private async Task SendCad()
     {
-        ReleaseCapture(); if (engine?.Connected != true || ViewOnly) return;
-        foreach (byte key in new byte[] { 0xe0, 0xe2, 0x4c }) engine.SendInput(Protocol.Key(key, true));
+        ReleaseCapture(); var session = engine; if (session?.Connected != true || ViewOnly) return;
+        foreach (byte key in new byte[] { 0xe0, 0xe2, 0x4c }) session.SendInput(Protocol.Key(key, true));
         await Task.Delay(120);
-        foreach (byte key in new byte[] { 0x4c, 0xe2, 0xe0 }) engine.SendInput(Protocol.Key(key, false));
-        await Task.Delay(30); await engine.ReleaseAllAsync();
+        foreach (byte key in new byte[] { 0x4c, 0xe2, 0xe0 }) session.SendInput(Protocol.Key(key, false));
+        await Task.Delay(30); await session.ReleaseAllAsync();
     }
     private void ReleaseCapture()
     {
@@ -287,6 +318,29 @@ internal sealed class MainForm : Form
         window.Show(this);
     }
     private void RestoreCursor() { if (cursorHidden) { Cursor.Show(); cursorHidden = false; } }
+    private void NetworkChanged(object? sender, EventArgs e) => Post(() => roaming.NetworkChanged(Environment.TickCount64));
+    private async Task Roam()
+    {
+        if (closing || connecting || probing || device is null || engine is null) return;
+        var selected = device; var policy = roaming; long version = connectionVersion;
+        string state = engine.Snapshot.Phase;
+        if (!policy.Due(selected.Addresses, currentAddress, state, Environment.TickCount64)) return;
+        probing = true;
+        try
+        {
+            var ordered = policy.Order(selected.Addresses, Environment.TickCount64)
+                .Where(a => string.IsNullOrEmpty(selected.CertSHA256) || new Uri(a).Scheme == "https");
+            string? answer = await AddressProbe.FirstAsync(ordered, selected.DeviceID, selected.CertSHA256, lifetime.Token);
+            if (closing || connecting || version != connectionVersion || !ReferenceEquals(policy, roaming) || engine is null) return;
+            bool idle = keyboard?.HasHeldKeys != true && buttons == 0 && !engine.Snapshot.PasteInProgress && toolWindows.Count == 0 && Environment.TickCount64 - lastInput >= 2000;
+            var decision = policy.Decide(selected.Addresses, currentAddress, engine.Snapshot.Phase, answer, idle, Environment.TickCount64);
+            if (decision.Action == RoamingAction.Move && decision.Address is { } target) { addressMoves++; await ConnectDevice(selected, password, persistDevice, target); }
+            else if (decision.Action == RoamingAction.Reconnect) { roamReconnects++; await Action(new("reconnect")); }
+        }
+        catch (OperationCanceledException) when (closing) { }
+        catch (Exception ex) { error = "Address probe: " + ex.Message; }
+        finally { probing = false; }
+    }
     private void Pointer(MouseEventArgs e, bool down, bool up)
     {
         if (engine?.Connected != true || ViewOnly || renderer is null) return;
@@ -297,6 +351,7 @@ internal sealed class MainForm : Form
             catch (Exception ex) { error = ex.Message; ReleaseCapture(); return; }
         }
         if (keyboard?.Captured != true) return;
+        lastInput = Environment.TickCount64;
         if (rect.Contains(e.X, e.Y) && !cursorHidden) { Cursor.Hide(); cursorHidden = true; }
         if (!rect.Contains(e.X, e.Y)) RestoreCursor();
         byte bit = e.Button switch { MouseButtons.Left => 1, MouseButtons.Right => 2, MouseButtons.Middle => 4, MouseButtons.XButton1 => 8, MouseButtons.XButton2 => 16, _ => 0 };
@@ -309,6 +364,7 @@ internal sealed class MainForm : Form
     {
         if (keyboard?.Captured != true || engine?.Connected != true) return;
         keyboard.CancelGesture();
+        lastInput = Environment.TickCount64;
         if (horizontal) wheelX += delta; else wheelY += delta;
         int x = Math.Clamp(wheelX / 120, -127, 127), y = Math.Clamp(wheelY / 120, -127, 127);
         wheelX -= x * 120; wheelY -= y * 120;
@@ -329,19 +385,20 @@ internal sealed class MainForm : Form
         }
         double now = watch.Elapsed.TotalSeconds;
         if (now - lastFpsTime >= 1) { fps = (displayed - lastDisplayCount) / (now - lastFpsTime); lastDisplayCount = displayed; lastFpsTime = now; }
-        sessionMenu.Enabled = engine?.Connected == true; qualityMenu.Enabled = !ViewOnly;
-        enableAudioMenu.Enabled = !ViewOnly;
+        sessionMenu.Enabled = engine is not null; qualityMenu.Enabled = engine?.Connected == true && !ViewOnly;
+        audioMenu.Enabled = engine?.Connected == true; enableAudioMenu.Enabled = engine?.Connected == true && !ViewOnly;
+        foreach (ToolStripItem item in sessionMenu.DropDownItems) if (item.Tag is "control") item.Enabled = engine?.Connected == true && !ViewOnly;
         status.Text = $"{phase}  |  {codec} {decoder?.Mode}  |  {fps:F1} fps  |  receipt→present {latency:F1} ms  |  {(ViewOnly ? "View only" : keyboard?.Captured == true ? "Captured · release " + device?.ReleaseGesture : "Click video to capture")}  {error}";
         if (diagnosticSeconds > 0 && watch.Elapsed.TotalSeconds >= diagnosticSeconds) Close();
     }
     private async void OnClosing(object? sender, FormClosingEventArgs e)
     {
         if (closing) return;
-        e.Cancel = true; closing = true; timer.Stop(); ReleaseCapture(); keyboard?.Dispose();
+        e.Cancel = true; closing = true; timer.Stop(); roamTimer.Stop(); lifetime.Cancel(); NetworkChange.NetworkAddressChanged -= NetworkChanged; ReleaseCapture(); keyboard?.Dispose();
         foreach (var window in toolWindows.ToArray()) window.Close();
         if (engine is not null) await engine.DisposeAsync();
-        var report = new { connected = phase == "connected", displayed, decoded = decoder?.Decoded, dropped = decoder?.Dropped, decodeErrors = decoder?.Errors, mode = decoder?.Mode, codec, fullRange, videoWidth = lastVideoWidth, videoHeight = lastVideoHeight, resolutionChanges, receiptToPresentMs = latency, attempts, audioPackets = audio?.DecodedPackets, audioSamples = audio?.Samples, audioErrors = audio?.Errors, audioCodec = audio?.Codec, audioPeak = audio?.Peak, error };
-        decoder?.Dispose(); audio?.Dispose(); renderer?.Dispose(); timer.Dispose();
+        var report = new { connected = phase == "connected", displayed, decoded = decoder?.Decoded, dropped = decoder?.Dropped, decodeErrors = decoder?.Errors, mode = decoder?.Mode, codec, fullRange, videoWidth = lastVideoWidth, videoHeight = lastVideoHeight, resolutionChanges, receiptToPresentMs = latency, attempts, addressMoves, roamReconnects, addressIndex = device is null ? -1 : Array.IndexOf(device.Addresses, currentAddress), restarts = engine?.RestartCount, audioPackets = audio?.DecodedPackets, audioSamples = audio?.Samples, audioErrors = audio?.Errors, audioCodec = audio?.Codec, audioPeak = audio?.Peak, error };
+        decoder?.Dispose(); audio?.Dispose(); renderer?.Dispose(); timer.Dispose(); roamTimer.Dispose(); lifetime.Dispose();
         if (reportPath is not null) { Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(reportPath))!); await File.WriteAllTextAsync(reportPath, JsonSerializer.Serialize(report)); }
         Close();
     }

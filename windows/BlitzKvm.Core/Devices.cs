@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Collections.Concurrent;
 
 namespace BlitzKvm.Core;
 
@@ -25,8 +26,15 @@ public sealed record Device
 
 public sealed class DeviceStore(string path)
 {
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> Gates = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly SemaphoreSlim fileGate = Gates.GetOrAdd(Path.GetFullPath(path), _ => new(1, 1));
     public static string DefaultPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BlitzKvm", "devices.json");
     public async Task<List<Device>> LoadAsync(CancellationToken token = default)
+    {
+        await fileGate.WaitAsync(token);
+        try { return await LoadCoreAsync(token); } finally { fileGate.Release(); }
+    }
+    private async Task<List<Device>> LoadCoreAsync(CancellationToken token)
     {
         if (!File.Exists(path)) return [];
         await using var file = File.OpenRead(path);
@@ -35,6 +43,32 @@ public sealed class DeviceStore(string path)
         return devices;
     }
     public async Task SaveAsync(IReadOnlyList<Device> devices, CancellationToken token = default)
+    {
+        await fileGate.WaitAsync(token);
+        try { await SaveCoreAsync(devices, token); } finally { fileGate.Release(); }
+    }
+    public async Task UpsertAsync(Device device, CancellationToken token = default)
+    {
+        await fileGate.WaitAsync(token);
+        try
+        {
+            var devices = await LoadCoreAsync(token); int index = devices.FindIndex(d => d.Id == device.Id);
+            if (index < 0) devices.Add(device); else devices[index] = device;
+            await SaveCoreAsync(devices, token);
+        }
+        finally { fileGate.Release(); }
+    }
+    public async Task UpdateAsync(Guid id, Func<Device, Device> update, CancellationToken token = default)
+    {
+        await fileGate.WaitAsync(token);
+        try
+        {
+            var devices = await LoadCoreAsync(token); int index = devices.FindIndex(d => d.Id == id);
+            if (index >= 0) { devices[index] = update(devices[index]); await SaveCoreAsync(devices, token); }
+        }
+        finally { fileGate.Release(); }
+    }
+    private async Task SaveCoreAsync(IReadOnlyList<Device> devices, CancellationToken token)
     {
         Validate(devices);
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
@@ -49,10 +83,11 @@ public sealed class DeviceStore(string path)
     }
     private static void Validate(IReadOnlyList<Device> devices)
     {
+        if (devices.Any(d => d is null)) throw new InvalidDataException("Device entry is null");
         if (devices.Select(d => d.Id).Distinct().Count() != devices.Count) throw new InvalidDataException("Duplicate device identifiers");
         foreach (var d in devices)
         {
-            if (d.Id == Guid.Empty || string.IsNullOrWhiteSpace(d.Name) || d.Addresses.Length == 0) throw new InvalidDataException("Device needs a name and addresses");
+            if (d is null || d.Id == Guid.Empty || string.IsNullOrWhiteSpace(d.Name) || d.Addresses is null || d.Addresses.Length == 0) throw new InvalidDataException("Device needs a name and addresses");
             foreach (var a in d.Addresses) _ = Device.NormalizeAddress(a);
         }
     }

@@ -17,7 +17,7 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
     private Task? supervisor;
     private Process? process;
     private EngineCommand? lastConnect;
-    private long commandId, inputEpoch, connectAckId;
+    private long commandId, inputEpoch, connectAckId, disconnectAckId;
     private bool waitingForConnectAck;
     private bool connected;
     private int restarts;
@@ -65,8 +65,8 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
             bool control = command.Cmd is "connect" or "disconnect" or "reconnect" or "requestKeyframe" or "setVideoPaused" or "ping" or "setAudio";
             if (!control && (!connected || viewOnly)) throw new InvalidOperationException("Input/settings require a connected control session");
             if (command.Cmd is "disconnect" or "reconnect") { connected = false; inputEpoch++; }
-            if (command.Cmd == "disconnect") lastConnect = null;
-            if (command.Cmd == "setAutoQuality" && lastConnect is not null) lastConnect = lastConnect with { AutoQuality = command.AutoQuality, QualityLevel = null };
+            if (command.Cmd == "disconnect") { lastConnect = null; disconnectAckId = id; }
+            if (command.Cmd == "setAutoQuality" && lastConnect is not null) lastConnect = lastConnect with { AutoQuality = command.AutoQuality, QualityLevel = command.AutoQuality == true ? null : snapshot.QualityLevel ?? lastConnect.QualityLevel };
             if (command.Cmd == "setQualityLevel" && lastConnect is not null) lastConnect = lastConnect with { AutoQuality = false, QualityLevel = command.QualityLevel };
             if (command.Cmd == "setAudio" && lastConnect is not null) lastConnect = lastConnect with { Audio = command.Audio };
             pending[id] = completion;
@@ -199,7 +199,7 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
                             lock (gate)
                             {
                                 // The old session may have queued a snapshot before our new connect was read.
-                                if (waitingForConnectAck) continue;
+                                if (waitingForConnectAck || lastConnect is null) continue;
                                 bool now = next.Phase == "connected";
                                 if (now != connected) inputEpoch++;
                                 connected = now; snapshot = next;
@@ -216,11 +216,17 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
                     using (var doc = JsonDocument.Parse(frame.Payload))
                     {
                         var root = doc.RootElement;
+                        SessionSnapshot? idle = null;
                         if (root.TryGetProperty("id", out var ack))
                         {
                             bool failed = root.TryGetProperty("error", out var failure) && !string.IsNullOrEmpty(failure.GetString());
-                            lock (gate) if (ack.GetInt64() == connectAckId && !failed) waitingForConnectAck = false;
+                            lock (gate)
+                            {
+                                if (ack.GetInt64() == connectAckId && !failed) waitingForConnectAck = false;
+                                if (ack.GetInt64() == disconnectAckId && !failed) { connected = false; snapshot = idle = new() { Phase = "idle", Status = "Disconnected" }; }
+                            }
                         }
+                        if (idle is not null) SnapshotChanged?.Invoke(idle);
                         if (root.TryGetProperty("id", out var id) && pending.TryRemove(id.GetInt64(), out var waiter))
                         {
                             if (root.TryGetProperty("error", out var error) && !string.IsNullOrEmpty(error.GetString()))

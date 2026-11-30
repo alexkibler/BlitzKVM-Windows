@@ -58,7 +58,7 @@ internal sealed class SerialForm : Form
     private async Task Execute(EngineCommand command)
     {
         try { await engine.RunAsync(command); notice.Text = ""; }
-        catch (Exception ex) { notice.Text = ex.Message; }
+        catch (Exception ex) { if (!IsDisposed) notice.Text = ex.Message; }
     }
     private void OnEvent(JsonElement evt)
     {

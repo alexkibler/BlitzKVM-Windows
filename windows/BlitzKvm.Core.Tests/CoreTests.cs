@@ -128,6 +128,29 @@ public sealed class CoreTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => engine.RunAsync(new("connect") { AutoQuality = true }));
         Assert.Throws<ArgumentException>(() => engine.SendInput(Protocol.Command(new("reboot"))));
     }
+    [Fact] public async Task ConcurrentWindowsCannotOverwriteOtherDeviceEntries()
+    {
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json");
+        try
+        {
+            var one = new DeviceStore(path); var two = new DeviceStore(path);
+            var a = new Device { Name = "One", Addresses = ["http://one"] }; var b = new Device { Name = "Two", Addresses = ["http://two"] };
+            await Task.WhenAll(one.UpsertAsync(a), two.UpsertAsync(b));
+            await Task.WhenAll(one.UpdateAsync(a.Id, d => d with { DeviceID = "test-id" }), two.UpdateAsync(b.Id, d => d with { Name = "Renamed" }));
+            var result = await one.LoadAsync(); Assert.Equal(2, result.Count);
+            Assert.Equal("test-id", result.Single(d => d.Id == a.Id).DeviceID); Assert.Equal("Renamed", result.Single(d => d.Id == b.Id).Name);
+        }
+        finally { File.Delete(path); }
+    }
+    [Fact] public void RejectedPasswordCannotBeSavedForAnotherDeviceOrConnection()
+    {
+        var target = Guid.NewGuid(); var pending = new PendingCredential(target, "candidate-secret");
+        Assert.Null(pending.ForAuthenticatedConnection(Guid.NewGuid(), "candidate-secret", "connected"));
+        Assert.Null(pending.ForAuthenticatedConnection(target, "different-secret", "connected"));
+        Assert.Null(pending.ForAuthenticatedConnection(target, "candidate-secret", "auth_failed"));
+        Assert.Equal("candidate-secret", pending.ForAuthenticatedConnection(target, "candidate-secret", "connected"));
+        Assert.DoesNotContain("candidate-secret", pending.ToString()!);
+    }
 
     [Theory] [InlineData(false)] [InlineData(true)]
     public async Task ProcessCrashFailsPendingCommandsAndReplaysConnection(bool viewOnly)
@@ -158,6 +181,11 @@ public sealed class CoreTests
             Assert.True(engine.Connected); Assert.Equal(1, engine.RestartCount);
             Assert.Equal("fake-identity", engine.Snapshot.DeviceID);
             Assert.DoesNotContain("stale-session", seenIdentities);
+            await engine.RunAsync(new("disconnect"));
+            await Task.Delay(50);
+            Assert.False(engine.Connected); Assert.Equal("idle", engine.Snapshot.Phase);
+            Assert.DoesNotContain("stale-after-disconnect", seenIdentities);
+            Assert.False(engine.SendInput(Protocol.Key(4, true)));
             await engine.DisposeAsync();
             Assert.DoesNotContain("fake-secret", await File.ReadAllTextAsync(log));
         }
