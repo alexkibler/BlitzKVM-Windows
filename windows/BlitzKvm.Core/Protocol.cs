@@ -105,6 +105,9 @@ public sealed record SessionSnapshot
     public string? QualityLevel { get; init; }
     public bool AutoQuality { get; init; }
     public bool PasteInProgress { get; init; }
+    public string? ActiveExtension { get; init; }
+    public JsonElement? SerialSettings { get; init; }
+    public string? SerialConsoleError { get; init; }
 }
 
 public sealed record AccessUnit(byte Codec, bool Keyframe, uint Timestamp, long ReceivedUnixNano, byte[] AnnexB)

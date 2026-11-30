@@ -46,7 +46,7 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
         return RunAsync(command, token);
     }
 
-    public async Task<JsonElement> RunAsync(EngineCommand command, CancellationToken token = default)
+    public async Task<JsonElement> RunAsync(EngineCommand command, CancellationToken token = default, Action<long>? assigned = null)
     {
         var id = Interlocked.Increment(ref commandId);
         command = command with { Id = id };
@@ -70,6 +70,7 @@ public sealed class EngineProcess(string executable, string logPath, bool viewOn
             if (command.Cmd == "setQualityLevel" && lastConnect is not null) lastConnect = lastConnect with { AutoQuality = false, QualityLevel = command.QualityLevel };
             if (command.Cmd == "setAudio" && lastConnect is not null) lastConnect = lastConnect with { Audio = command.Audio };
             pending[id] = completion;
+            assigned?.Invoke(id);
             if (outgoing is null || !outgoing.Writer.TryWrite(new(Protocol.Command(command))))
             {
                 pending.TryRemove(id, out _);

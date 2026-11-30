@@ -30,9 +30,10 @@ var address = Value("--address") ?? "http://127.0.0.1:8080";
 var executable = Value("--engine") ?? Environment.GetEnvironmentVariable("BLITZKVM_ENGINE") ?? Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "blitzkvm-engine.exe" : "blitzkvm-engine");
 int seconds = int.TryParse(Value("--seconds"), out var duration) ? duration : 15;
 bool emulatorInput = args.Contains("--emulator-input");
+bool emulatorExtras = args.Contains("--emulator-extras") || args.Contains("--cancel-upload-test");
 var uri = new Uri(address);
-if (emulatorInput && !(uri.IsLoopback && uri.Port == 8080)) throw new ArgumentException("Input diagnostic requires the explicit local emulator on port 8080");
-await using var engine = new EngineProcess(executable, Path.Combine(AppContext.BaseDirectory, "logs", "harness-engine.log"), !emulatorInput);
+if ((emulatorInput || emulatorExtras) && !(uri.IsLoopback && uri.Port is 8080 or 8084)) throw new ArgumentException("Mutation diagnostics require the explicit local emulator on port 8080 or 8084");
+await using var engine = new EngineProcess(executable, Path.Combine(AppContext.BaseDirectory, "logs", "harness-engine.log"), !(emulatorInput || emulatorExtras));
 long units = 0, bytes = 0, keyframes = 0;
 int connections = 0;
 byte codec = 0;
@@ -48,9 +49,9 @@ Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancellation.Cancel(); };
 try
 {
     await engine.StartAsync(cancellation.Token);
-    await engine.ConnectAsync(new("connect") { BaseURL = address, Password = Environment.GetEnvironmentVariable("BLITZKVM_PASSWORD"), OfferH265 = !args.Contains("--h264"), AutoQuality = false, ClientRefresh = false, Audio = false, EnableDeviceAudio = false }, cancellation.Token);
+    await engine.ConnectAsync(new("connect") { BaseURL = address, Password = Environment.GetEnvironmentVariable("BLITZKVM_PASSWORD"), DeviceID = emulatorInput || emulatorExtras ? "emu-jetkvm-001" : null, OfferH265 = !args.Contains("--h264"), AutoQuality = false, ClientRefresh = false, Audio = false, EnableDeviceAudio = false }, cancellation.Token);
     var watch = Stopwatch.StartNew();
-    bool injected = false, crashed = false;
+    bool injected = false, crashed = false, extrasPassed = false;
     while (watch.Elapsed < TimeSpan.FromSeconds(seconds))
     {
         await Task.Delay(100, cancellation.Token);
@@ -68,8 +69,73 @@ try
             crashed = true;
             if (engine.ProcessId is { } pid) Process.GetProcessById(pid).Kill();
         }
+        if (emulatorExtras && engine.Connected && !extrasPassed)
+        {
+            var serialReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var echo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var serialText = new System.Text.StringBuilder();
+            void State(SessionSnapshot s) { if (s.ActiveExtension == "serial-console" && s.Phase == "connected") serialReady.TrySetResult(); }
+            void Event(JsonElement evt)
+            {
+                if (evt.TryGetProperty("type", out var type) && type.GetString() == "serial" && evt.TryGetProperty("text", out var text))
+                { serialText.Append(text.GetString()); if (serialText.ToString().Contains("blitzkvm-serial-probe", StringComparison.Ordinal)) echo.TrySetResult(); }
+            }
+            engine.SnapshotChanged += State; engine.EventReceived += Event;
+            string image = Path.Combine(Path.GetTempPath(), "blitzkvm-test-" + Guid.NewGuid().ToString("N") + ".iso");
+            string filename = Path.GetFileName(image);
+            try
+            {
+                await engine.RunAsync(new("setExtension") { Text = "serial-console" }, cancellation.Token);
+                State(engine.Snapshot); await serialReady.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellation.Token);
+                await engine.RunAsync(new("serialSend") { Text = "blitzkvm-serial-probe\n" }, cancellation.Token);
+                await echo.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellation.Token);
+                Console.WriteLine("serialEcho=passed");
+                await File.WriteAllBytesAsync(image, new byte[4096], cancellation.Token);
+                await engine.RunAsync(new("upload") { Path = image }, cancellation.Token);
+                var listing = await engine.RunAsync(new("rpc") { Method = "listStorageFiles" }, cancellation.Token);
+                if (!listing.GetProperty("result").GetProperty("files").EnumerateArray().Any(f => f.GetProperty("filename").GetString() == filename)) throw new InvalidDataException("Uploaded image absent from storage listing");
+                await engine.RunAsync(new("rpc") { Method = "mountWithStorage", Params = JsonSerializer.SerializeToElement(new { filename, mode = "CDROM" }) }, cancellation.Token);
+                var mounted = await engine.RunAsync(new("rpc") { Method = "getVirtualMediaState" }, cancellation.Token);
+                if (mounted.GetProperty("result").GetProperty("filename").GetString() != filename) throw new InvalidDataException("Mount did not select the uploaded fixture");
+                await engine.RunAsync(new("rpc") { Method = "unmountImage" }, cancellation.Token);
+                await engine.RunAsync(new("rpc") { Method = "deleteStorageFile", Params = JsonSerializer.SerializeToElement(new { filename }) }, cancellation.Token);
+                Console.WriteLine("mediaUploadListMountEjectCleanup=passed");
+                if (args.Contains("--cancel-upload-test"))
+                {
+                    await using (var fixture = new FileStream(image, FileMode.Create)) fixture.SetLength(16 << 20);
+                    long target = 0, firstSent = -1;
+                    var progressed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    void Progress(JsonElement evt)
+                    {
+                        if (!evt.TryGetProperty("upload", out var p) || p.GetProperty("id").GetInt64() != Interlocked.Read(ref target)) return;
+                        long sent = p.GetProperty("sent").GetInt64();
+                        Interlocked.CompareExchange(ref firstSent, sent, -1);
+                        if (sent > 0 && sent < p.GetProperty("total").GetInt64()) progressed.TrySetResult();
+                    }
+                    engine.EventReceived += Progress;
+                    try
+                    {
+                        var uploading = engine.RunAsync(new("upload") { Path = image }, cancellation.Token, id => Interlocked.Exchange(ref target, id));
+                        await progressed.Task.WaitAsync(TimeSpan.FromSeconds(8), cancellation.Token);
+                        await engine.RunAsync(new("cancelUpload") { Target = target }, cancellation.Token);
+                        try { await uploading; throw new InvalidDataException("Upload completed before cancellation; use a throttled emulator"); }
+                        catch (IOException ex) when (ex.Message.Contains("upload cancelled", StringComparison.Ordinal)) { }
+                        var partialList = await engine.RunAsync(new("rpc") { Method = "listStorageFiles" }, cancellation.Token);
+                        var partial = partialList.GetProperty("result").GetProperty("files").EnumerateArray().Single(f => f.GetProperty("filename").GetString() == filename + ".incomplete").GetProperty("size").GetInt64();
+                        Interlocked.Exchange(ref firstSent, -1);
+                        await engine.RunAsync(new("upload") { Path = image }, cancellation.Token, id => Interlocked.Exchange(ref target, id));
+                        if (Interlocked.Read(ref firstSent) < partial) throw new InvalidDataException("Resume did not preserve uploaded bytes");
+                        await engine.RunAsync(new("rpc") { Method = "deleteStorageFile", Params = JsonSerializer.SerializeToElement(new { filename }) }, cancellation.Token);
+                        Console.WriteLine("mediaCancelResume=passed");
+                    }
+                    finally { engine.EventReceived -= Progress; }
+                }
+                extrasPassed = true;
+            }
+            finally { engine.SnapshotChanged -= State; engine.EventReceived -= Event; File.Delete(image); }
+        }
     }
     Console.WriteLine($"accessUnits={units} keyframes={keyframes} bytes={bytes} codec={(codec == 2 ? "H.265" : "H.264")} restarts={engine.RestartCount}");
-    return units > 0 && connections > 0 && (!args.Contains("--crash-test") || engine.RestartCount > 0 && engine.Connected) ? 0 : 1;
+    return units > 0 && connections > 0 && (!emulatorExtras || extrasPassed) && (!args.Contains("--crash-test") || engine.RestartCount > 0 && engine.Connected) ? 0 : 1;
 }
 catch (OperationCanceledException) { return 1; }

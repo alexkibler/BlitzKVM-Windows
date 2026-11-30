@@ -36,6 +36,7 @@ internal sealed class AudioPlayer : IDisposable
         var pcm = new short[5760 * 2];
         int stream = -1, generation = -1, lastFrames = 960;
         byte codec = 0;
+        Exception? playbackFailure = null;
         long lastPacket = 0, retryAt = 0;
         try
         {
@@ -43,6 +44,7 @@ internal sealed class AudioPlayer : IDisposable
             {
                 try
                 {
+                    if (Interlocked.Exchange(ref playbackFailure, null) is { } failure) throw new IOException("WASAPI playback stopped", failure);
                     if (generation != Volatile.Read(ref resetGeneration) || stream != jitter.Generation)
                     {
                         generation = Volatile.Read(ref resetGeneration); stream = jitter.Generation;
@@ -86,6 +88,7 @@ internal sealed class AudioPlayer : IDisposable
                     {
                         buffer = new(new WaveFormat(48000, 16, 2), TimeSpan.FromMilliseconds(120)) { ReadFully = true, DiscardOnBufferOverflow = true };
                         player = new WasapiPlayerBuilder().WithDefaultDeviceStreamRouting().WithLatency(30).WithMmcssThreadPriority("Pro Audio").BuildAsync().GetAwaiter().GetResult();
+                        player.PlaybackStopped += (_, e) => { if (e.Exception is not null) { Interlocked.Exchange(ref playbackFailure, e.Exception); available.Set(); } };
                         player.Init(buffer); player.Play();
                     }
                     // Drop old audio if output stalled rather than accumulating audible latency.

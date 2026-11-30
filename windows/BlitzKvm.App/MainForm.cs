@@ -37,6 +37,7 @@ internal sealed class MainForm : Form
     private int wheelX, wheelY, attempts;
     private long displayed, lastDisplayCount;
     private int receivedUnits;
+    private int lastVideoWidth, lastVideoHeight, resolutionChanges;
     private double fps, latency, lastFpsTime;
     private string phase = "idle", codec = "—", error = "";
     private string? reportPath;
@@ -45,6 +46,8 @@ internal sealed class MainForm : Form
     private readonly ToolStripMenuItem qualityMenu = new("Quality");
     private readonly ToolStripMenuItem audioMenu = new("Receive audio") { CheckOnClick = true };
     private readonly ToolStripMenuItem enableAudioMenu = new("Turn on device audio…");
+    private readonly List<Form> toolWindows = [];
+    public event Action? NewWindowRequested;
     private bool ViewOnly => args.Contains("--view-only");
     private string? Value(string key) => args.SkipWhile(a => a != key).Skip(1).FirstOrDefault();
 
@@ -57,6 +60,7 @@ internal sealed class MainForm : Form
         devicesMenu.DropDownItems.Add("Add device…", null, async (_, _) => await EditDevice(false));
         devicesMenu.DropDownItems.Add("Edit selected…", null, async (_, _) => await EditDevice(true));
         devicesMenu.DropDownItems.Add("Connect", null, async (_, _) => await ConnectSelected());
+        devicesMenu.DropDownItems.Add("New session window", null, (_, _) => { ReleaseCapture(); NewWindowRequested?.Invoke(); });
         devicesMenu.DropDownItems.Add("Disconnect", null, async (_, _) => { ReleaseCapture(); if (engine is not null) await Action(new("disconnect")); });
         sessionMenu.DropDownItems.Add("Send Ctrl+Alt+Del", null, async (_, _) => await SendCad());
         sessionMenu.DropDownItems.Add("Paste as keystrokes…", null, async (_, _) =>
@@ -84,6 +88,8 @@ internal sealed class MainForm : Form
             await ConnectDevice(device, password, persistDevice);
         };
         sessionMenu.DropDownItems.Add(audioMenu); sessionMenu.DropDownItems.Add(enableAudioMenu);
+        sessionMenu.DropDownItems.Add("Virtual media…", null, (_, _) => ShowTool(e => new MediaForm(e)));
+        sessionMenu.DropDownItems.Add("Serial console…", null, (_, _) => ShowTool(e => new SerialForm(e)));
         sessionMenu.DropDownItems.Add("Release capture", null, (_, _) => ReleaseCapture());
         menu.Items.AddRange([devicesMenu, sessionMenu, new ToolStripLabel("Device:"), selector]);
         selector.SelectedIndexChanged += (_, _) => { if (!connecting) ReleaseCapture(); };
@@ -162,6 +168,7 @@ internal sealed class MainForm : Form
         try
         {
             keyboard?.Dispose(); keyboard = null;
+            foreach (var window in toolWindows.ToArray()) window.Close();
             if (engine is not null) { var previous = engine; engine = null; await previous.DisposeAsync(); }
             device = selected; password = secret; persistDevice = persist;
             var current = new EngineProcess(Value("--engine") ?? Environment.GetEnvironmentVariable("BLITZKVM_ENGINE") ?? Path.Combine(AppContext.BaseDirectory, "blitzkvm-engine.exe"),
@@ -272,6 +279,13 @@ internal sealed class MainForm : Form
     {
         keyboard?.Release(); buttons = 0; video.Capture = false; wheelX = wheelY = 0; RestoreCursor();
     }
+    private void ShowTool(Func<EngineProcess, Form> create)
+    {
+        ReleaseCapture(); if (engine?.Connected != true || ViewOnly) return;
+        var window = create(engine); toolWindows.Add(window);
+        window.FormClosed += (_, _) => toolWindows.Remove(window);
+        window.Show(this);
+    }
     private void RestoreCursor() { if (cursorHidden) { Cursor.Show(); cursorHidden = false; } }
     private void Pointer(MouseEventArgs e, bool down, bool up)
     {
@@ -307,6 +321,8 @@ internal sealed class MainForm : Form
             try
             {
                 renderer.Draw(frame); displayed++; codec = frame.Unit.Codec == 2 ? "H.265" : "H.264"; fullRange = frame.FullRange;
+                if (lastVideoWidth != 0 && (lastVideoWidth != frame.Width || lastVideoHeight != frame.Height)) resolutionChanges++;
+                lastVideoWidth = frame.Width; lastVideoHeight = frame.Height;
                 latency = Math.Max(0, (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1_000_000L - frame.Unit.ReceivedUnixNano) / 1e6);
             }
             catch (Exception ex) { error = "Render: " + ex.Message; }
@@ -322,8 +338,9 @@ internal sealed class MainForm : Form
     {
         if (closing) return;
         e.Cancel = true; closing = true; timer.Stop(); ReleaseCapture(); keyboard?.Dispose();
+        foreach (var window in toolWindows.ToArray()) window.Close();
         if (engine is not null) await engine.DisposeAsync();
-        var report = new { connected = phase == "connected", displayed, decoded = decoder?.Decoded, dropped = decoder?.Dropped, decodeErrors = decoder?.Errors, mode = decoder?.Mode, codec, fullRange, receiptToPresentMs = latency, attempts, audioPackets = audio?.DecodedPackets, audioSamples = audio?.Samples, audioErrors = audio?.Errors, audioCodec = audio?.Codec, audioPeak = audio?.Peak, error };
+        var report = new { connected = phase == "connected", displayed, decoded = decoder?.Decoded, dropped = decoder?.Dropped, decodeErrors = decoder?.Errors, mode = decoder?.Mode, codec, fullRange, videoWidth = lastVideoWidth, videoHeight = lastVideoHeight, resolutionChanges, receiptToPresentMs = latency, attempts, audioPackets = audio?.DecodedPackets, audioSamples = audio?.Samples, audioErrors = audio?.Errors, audioCodec = audio?.Codec, audioPeak = audio?.Peak, error };
         decoder?.Dispose(); audio?.Dispose(); renderer?.Dispose(); timer.Dispose();
         if (reportPath is not null) { Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(reportPath))!); await File.WriteAllTextAsync(reportPath, JsonSerializer.Serialize(report)); }
         Close();
