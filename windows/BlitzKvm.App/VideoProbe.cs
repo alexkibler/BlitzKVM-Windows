@@ -17,7 +17,10 @@ internal static class VideoProbe
         string error = "";
         long consumed = 0, recoveredFrames = 0; int width = 0, height = 0;
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(seconds + 35));
-        using var decoder = new VideoDecoder(Value("--ffmpeg") ?? Environment.GetEnvironmentVariable("BLITZKVM_FFMPEG") ?? AppContext.BaseDirectory, !args.Contains("--software"));
+        await using var log = new DebugLog();
+        log.SetEnabled(args.Contains("--verbose-logging"));
+        int.TryParse(Value("--decode-delay-ms"), out int decodeDelay);
+        using var decoder = new VideoDecoder(Value("--ffmpeg") ?? Environment.GetEnvironmentVariable("BLITZKVM_FFMPEG") ?? AppContext.BaseDirectory, !args.Contains("--software"), decodeDelay, log);
         await using var engine = new EngineProcess(Value("--engine") ?? Environment.GetEnvironmentVariable("BLITZKVM_ENGINE") ?? Path.Combine(AppContext.BaseDirectory, "blitzkvm-engine.exe"), Path.Combine(AppContext.BaseDirectory, "logs", $"video-probe-{Guid.NewGuid():N}.log"), true);
         decoder.Diagnostic += text => error = text;
         decoder.KeyframeNeeded += () => { if (engine.Connected) _ = RequestKeyframe(); };
@@ -42,7 +45,7 @@ internal static class VideoProbe
             }
         }
         catch (Exception ex) { error = ex.Message; }
-        var report = new { connected = engine.Connected, phase = engine.Snapshot.Phase, status = engine.Snapshot.Status, certificatePinned = !string.IsNullOrEmpty(engine.Snapshot.CertSHA256), decoded = decoder.Decoded, consumed, recoveredFrames, restarts = engine.RestartCount, decodeErrors = decoder.Errors, dropped = decoder.Dropped, mode = decoder.Mode, width, height, receiptToDecoded = decoder.ReceiptToDecoded.Snapshot(), decodeWork = decoder.DecodeWork.Snapshot(), error };
+        var report = new { connected = engine.Connected, phase = engine.Snapshot.Phase, status = engine.Snapshot.Status, certificatePinned = !string.IsNullOrEmpty(engine.Snapshot.CertSHA256), decoded = decoder.Decoded, consumed, recoveredFrames, restarts = engine.RestartCount, decodeErrors = decoder.Errors, dropped = decoder.Dropped, mode = decoder.Mode, width, height, receiptToDecoded = decoder.ReceiptToDecoded.Snapshot(), decodeWork = decoder.DecodeWork.Snapshot(), receivedUnits = decoder.Received, queueOverflows = decoder.QueueOverflows, arrivalPauses = decoder.ArrivalPauses, decodedPauses = decoder.DecodedPauses, keyframeRequests = decoder.KeyframeRequests, arrivalGap = decoder.ArrivalGap.Snapshot(), decodedGap = decoder.DecodedGap.Snapshot(), queueWait = decoder.QueueWait.Snapshot(), error };
         if (reportPath is not null)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(reportPath))!);

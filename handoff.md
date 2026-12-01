@@ -50,3 +50,26 @@ Package checkpoint: f77914a committed and pushed. Fresh self-contained artifacts
 Additional native two-window acceptance passed with the fresh package: captured A in first emulator, focused second and observed first uncaptured/second uncaptured, explicitly captured second and sent B, closed second while captured; first stayed connected/uncaptured/rendering. Reports displayed 1229/1328 frames, both zero errors/restarts, mean receipt-to-Present 3.19/3.02 ms. Together with prior crash isolation this closes #17. f77914a GitHub CI is now green. No real input was used; target reconfirmation and user retest of #20 remain pending.
 
 User reconfirmed the current Windows target is a DIFFERENT machine; real-input authorization is current again. Fresh package taskbar blank-area click put remote cursor at expected position; Ctrl+Alt released capture. No terminal text/commands entered. Diagnostic window closed cleanly. 3012 presented/3015 decoded, zero errors/restarts, 132 compressed drops (startup vs later not yet separated). Final receipt-to-Present mean 5.80 ms/p95 7.22; input-to-pipe mean 0.091 ms/max 0.165. Do not infer that low per-frame latency excludes intermittent freezes: next useful diagnostic is presentation-gap and decoder-overflow counts, especially if user still reports lag. #20 remains open for the user's retest in artifacts/app-win-x64-responsiveness. CI f77914a passed. Working tree clean at this checkpoint except this handoff update.
+
+## December 1 - intermittent stalls and verbose logging (#20)
+
+User reports the visible local cursor works but video updates only every few
+seconds. Added Diagnostics menu: Verbose logging, Mark a video stall, Open log
+folder; --verbose-logging enables on launch. Metadata-only JSONL under local app
+data/BlitzKvm/diagnostics, 4 x ~8 MiB per window/run, bounded asynchronous writer,
+independent heartbeat so UI freezes are observable. No target addresses/IDs,
+credentials, key contents or media payloads. Previous run folders remain locally.
+
+Also fixed four-unit compressed queue resetting on short bursts: now bounded by
+60 units/32 MiB/250 ms local age. Identical-instrumentation emulator comparison
+(1080p, requested 60 fps, GOP120, 200ms hold every2s, 22s): resets 9 to 1, decoded
+pauses>=250ms 8 to 0, decoded 810 to 1001; remaining reset during GPU startup.
+Details in docs/VALIDATION.md; real usability remains unverified/open.
+
+59 tests passed Windows/Linux. Native verbose decoder test parsed thousands of
+records with zero logging drops and zero decode errors. Computer-use menu test
+was interrupted by physical Escape; no further UI automation occurred. A blank
+BlitzKVM debug-build window may remain open from that test; it has no real session.
+The old responsiveness build is left intact. Fresh final package is
+artifacts/app-win-x64-diagnostics; desktop shortcut should target it with verbose
+logging enabled for the user's retest. No real session was stolen during tests.

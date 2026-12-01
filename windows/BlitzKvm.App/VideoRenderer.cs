@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using BlitzKvm.Core;
 using Vortice.D3DCompiler;
 using Vortice.Direct3D;
@@ -11,6 +12,7 @@ namespace BlitzKvm.App;
 
 internal sealed unsafe class VideoRenderer : IDisposable
 {
+    private readonly DebugLog? log;
     private readonly ID3D11Device device;
     private readonly ID3D11DeviceContext context;
     private readonly IDXGISwapChain1 swap;
@@ -24,8 +26,9 @@ internal sealed unsafe class VideoRenderer : IDisposable
     private bool fullRange;
     public VideoRect Layout => VideoRect.Fit(width, height, sourceWidth, sourceHeight);
 
-    public VideoRenderer(nint hwnd, int width, int height)
+    public VideoRenderer(nint hwnd, int width, int height, DebugLog? log = null)
     {
+        this.log = log;
         if (D3D11CreateDevice(nint.Zero, DriverType.Hardware, DeviceCreationFlags.BgraSupport,
             [FeatureLevel.Level_11_1, FeatureLevel.Level_11_0], out device, out _, out context).Failure)
             D3D11CreateDevice(nint.Zero, DriverType.Warp, DeviceCreationFlags.BgraSupport,
@@ -66,6 +69,7 @@ internal sealed unsafe class VideoRenderer : IDisposable
     public void Resize(int w, int h)
     {
         if (w <= 0 || h <= 0) return;
+        if (log?.Enabled == true) log.Record("renderer_resize", new { width = w, height = h });
         context.OMSetRenderTargets((ID3D11RenderTargetView)null!);
         target?.Dispose(); target = null;
         swap.ResizeBuffers(2, (uint)w, (uint)h, Format.B8G8R8A8_UNorm, SwapChainFlags.None).CheckError();
@@ -93,11 +97,14 @@ internal sealed unsafe class VideoRenderer : IDisposable
             yView = device.CreateShaderResourceView(yTexture); uvView = device.CreateShaderResourceView(uvTexture);
         }
         context.PSSetShaderResource(0, null!); context.PSSetShaderResource(1, null!);
+        long uploadStarted = Stopwatch.GetTimestamp();
+        if (log?.Enabled == true) log.Record("upload_begin");
         fixed (byte* y = frame.Y, uv = frame.UV)
         {
             context.UpdateSubresource(yTexture!, 0, null, (nint)y, (uint)sourceWidth, 0);
             context.UpdateSubresource(uvTexture!, 0, null, (nint)uv, (uint)sourceWidth, 0);
         }
+        if (log?.Enabled == true) log.Record("upload_end", new { ms = Stopwatch.GetElapsedTime(uploadStarted).TotalMilliseconds });
         fullRange = frame.FullRange;
         Redraw();
     }
@@ -112,7 +119,10 @@ internal sealed unsafe class VideoRenderer : IDisposable
         context.VSSetShader(vertex); context.PSSetShader(fullRange ? pixelFull : pixelLimited);
         context.PSSetSampler(0, sampler); context.PSSetShaderResource(0, yView!); context.PSSetShaderResource(1, uvView!);
         context.Draw(3, 0);
+        long presentStarted = Stopwatch.GetTimestamp();
+        if (log?.Enabled == true) log.Record("dxgi_present_begin");
         swap.Present(0, PresentFlags.None).CheckError();
+        if (log?.Enabled == true) log.Record("dxgi_present_end", new { ms = Stopwatch.GetElapsedTime(presentStarted).TotalMilliseconds });
     }
     public void Dispose()
     {

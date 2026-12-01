@@ -192,3 +192,29 @@ Real-device tests require a target other than the workstation running the client
 
 The upstream [MIT license](LICENSE) and notices are preserved. New Windows-specific
 work uses [windows/LICENSE](windows/LICENSE). See [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
+
+## Debugging video stalls
+
+Use **Diagnostics > Verbose logging** to turn detailed logging on/off for that
+window, **Mark a video stall** to insert a bookmark, and **Open log folder** to
+find the trace. `--verbose-logging` enables it at launch. The status bar shows
+`LOGGING`, pause counts (gaps at least 250 ms) and compressed-queue reset counts;
+`LOG ERROR` means the trace could not be written.
+
+Each window/run gets a folder under `%LOCALAPPDATA%/BlitzKvm/diagnostics`, with
+four rotating JSONL files of about 8 MiB each. Logging is off by default, writes
+on a background worker with a bounded queue, counts dropped log records, and
+flushes on normal close. Files from previous runs remain for comparison.
+
+Trace events cover frame arrival (RTP timestamp, byte count, keyframe flag), queue
+resets/keyframe waits, decode, GPU download, texture upload and DXGI presentation.
+An independent one-second heartbeat records UI responsiveness, frame counts,
+network/input timings, CPU, memory and GC activity even if the UI is blocked.
+Only metadata is logged: no passwords, device addresses/identities, video/audio
+payloads, typed keys, clipboard or serial contents. Exception categories/HRESULTs
+are recorded instead of potentially sensitive exception messages.
+
+Reports include arrival/decode/presentation gap summaries and lifetime pause/reset
+counts. A low receipt-to-present average alone does not prove smooth playback:
+dropped compressed reference frames can leave the decoder waiting for a keyframe
+without adding a high-latency sample.

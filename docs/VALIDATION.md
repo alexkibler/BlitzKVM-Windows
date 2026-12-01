@@ -76,7 +76,7 @@ Observed receipt-to-present timing was commonly 6–23 ms under normal load. Thi
 excludes capture, encoding and transport before engine receipt; it is not
 glass-to-glass latency. Hardware-decoded frames currently download to CPU and
 upload to D3D11 textures. Presentation is not zero-copy. Compressed backlog is
-bounded to four units; only the newest decoded frame is retained. NV12 buffers
+bounded to 60 units / 32 MiB / 250 ms of local queue age; only the newest decoded frame is retained. NV12 buffers
 use ArrayPool and are returned on replacement/reset/disposal.
 
 `--window-stress` resizes, minimizes and restores without activating the window,
@@ -135,3 +135,34 @@ FFmpeg and decoded via D3D11VA. It carries `licenses/FFmpeg/` and `source/FFmpeg
 FFmpeg build has not been repeated on a clean machine. No installer, signing or
 public binary release has been produced. Saved trust and password dialogs were
 source-reviewed; authentication UI is not automated.
+
+## December 1 stall and logging follow-up (#20)
+
+User confirms the local cursor is visible, but reports only a frame every few
+seconds; real usability acceptance remains open. The old four-unit compressed
+queue can reset on harmless delivery bursts and then discard dependent frames
+until a keyframe. The revised queue preserves predictive order across short
+bursts, with caps of 60 units, 32 MiB and 250 ms of local queue age. Actual overload
+still clears references and requests a keyframe. A pending decoder flush is now
+preserved while the queue is empty.
+
+Native controlled comparison: emulator H.264 1920x1080, requested 60 fps, GOP 120,
+200 ms RTP hold/burst every 2 s, 22 s per run. Identically instrumented builds:
+
+| Queue | Decoded | Dropped compressed units | Queue resets | Decoded gaps >=250 ms |
+|---|---:|---:|---:|---:|
+| Four units | 810 | 195 | 9 | 8 |
+| Revised bounds | 1001 | 111 | 1 | 0 |
+
+The remaining reset happened during ~310 ms GPU codec initialization. The revised
+run's maximum decoded gap was 219 ms, consistent with the emulator's imposed hold.
+This identifies a reproducible failure mode, not the verified cause of the user's
+real-device stall. No real session was interrupted or reconnected for these tests.
+
+Verbose logging native decoder check (12 s on the same emulator): 464 decoded,
+431 consumed, 0 decode errors, 0 decoded pauses >=250 ms, 0 dropped log records;
+all JSONL records parsed, including arrival/decode/GPU-download/keyframe events
+and clean shutdown. 59 tests passed on Windows and Linux, including logging
+opt-in/toggle, concurrent writers/shutdown flush, rotation and disk-failure handling.
+The native menu interaction check was stopped by physical Escape before any menu
+click; desktop interaction ceased. The menu toggle itself remains manually unverified.

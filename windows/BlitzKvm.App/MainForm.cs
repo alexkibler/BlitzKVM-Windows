@@ -18,6 +18,10 @@ internal sealed class VideoPanel : Panel
 internal sealed class MainForm : Form
 {
     private readonly string[] args;
+    private readonly DebugLog debugLog = new();
+    private System.Threading.Timer? debugHeartbeat;
+    private long lastUiTick = Stopwatch.GetTimestamp();
+    private readonly ToolStripMenuItem loggingMenu = new("Verbose logging") { CheckOnClick = true };
     private readonly Guid windowId = Guid.NewGuid();
     private readonly VideoPanel video = new() { Dock = DockStyle.Fill, BackColor = Color.Black, TabStop = true };
     private readonly ToolStripStatusLabel status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
@@ -37,6 +41,8 @@ internal sealed class MainForm : Form
     private readonly PointerMotion pointerMotion;
     private readonly LatencySamples presentationWork = new(), decodedToPresent = new(), receiptToPresent = new();
     private int renderQueued;
+    private long lastPresent, presentationPauses;
+    private readonly LatencySamples presentationGap = new();
     private string? password;
     private PendingCredential? pendingPassword;
     private EngineProcess? engine;
@@ -113,7 +119,16 @@ internal sealed class MainForm : Form
         sessionMenu.DropDownItems.Add("Virtual media…", null, (_, _) => ShowTool(e => new MediaForm(e))).Tag = "control";
         sessionMenu.DropDownItems.Add("Serial console…", null, (_, _) => ShowTool(e => new SerialForm(e))).Tag = "control";
         sessionMenu.DropDownItems.Add("Release capture", null, (_, _) => ReleaseCapture());
-        menu.Items.AddRange([devicesMenu, sessionMenu, new ToolStripLabel("Device:"), selector]);
+        var diagnosticsMenu = new ToolStripMenuItem("Diagnostics");
+        loggingMenu.CheckedChanged += (_, _) => debugLog.SetEnabled(loggingMenu.Checked);
+        diagnosticsMenu.DropDownItems.Add(loggingMenu);
+        diagnosticsMenu.DropDownItems.Add("Mark a video stall", null, (_, _) => debugLog.Record("user_stall_marker"));
+        diagnosticsMenu.DropDownItems.Add("Open log folder", null, (_, _) =>
+        {
+            try { Directory.CreateDirectory(debugLog.DirectoryPath); Process.Start(new ProcessStartInfo(debugLog.DirectoryPath) { UseShellExecute = true }); }
+            catch (Exception ex) { MessageBox.Show(this, ex.GetType().Name, "Could not open logs"); }
+        });
+        menu.Items.AddRange([devicesMenu, sessionMenu, diagnosticsMenu, new ToolStripLabel("Device:"), selector]);
         selector.SelectedIndexChanged += (_, _) => { if (!connecting) ReleaseCapture(); };
         menu.MenuActivate += (_, _) => ReleaseCapture();
         var strip = new StatusStrip(); strip.Items.Add(status);
@@ -142,10 +157,12 @@ internal sealed class MainForm : Form
     {
         try
         {
+            loggingMenu.Checked = args.Contains("--verbose-logging");
+            debugHeartbeat = new System.Threading.Timer(_ => LogHeartbeat(), null, 1000, 1000);
             reportPath = Value("--report"); int.TryParse(Value("--seconds"), out diagnosticSeconds);
-            renderer = new(video.Handle, video.Width, video.Height);
+            renderer = new(video.Handle, video.Width, video.Height, debugLog);
             int.TryParse(Value("--decode-delay-ms"), out int decodeDelay);
-            decoder = new(Value("--ffmpeg") ?? Environment.GetEnvironmentVariable("BLITZKVM_FFMPEG") ?? AppContext.BaseDirectory, !args.Contains("--software"), decodeDelay);
+            decoder = new(Value("--ffmpeg") ?? Environment.GetEnvironmentVariable("BLITZKVM_FFMPEG") ?? AppContext.BaseDirectory, !args.Contains("--software"), decodeDelay, debugLog);
             decoder.KeyframeNeeded += () => { if (engine?.Connected == true) _ = Action(new("requestKeyframe")); };
             decoder.FrameReady += () =>
             {
@@ -199,6 +216,7 @@ internal sealed class MainForm : Form
     private async Task ConnectDevice(Device selected, string? secret, bool persist, string? preferredAddress = null)
     {
         if (connecting || closing) return;
+        debugLog.Record("connect_start", new { viewOnly = ViewOnly });
         connecting = true; connectionVersion++; frameForSession = false; ReleaseCapture(); decoder?.Reset(); error = ""; phase = "connecting";
         try
         {
@@ -214,7 +232,7 @@ internal sealed class MainForm : Form
             var current = new EngineProcess(Value("--engine") ?? Environment.GetEnvironmentVariable("BLITZKVM_ENGINE") ?? Path.Combine(AppContext.BaseDirectory, "blitzkvm-engine.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BlitzKvm", "logs", $"engine-{selected.Id:N}-{windowId:N}.log"), ViewOnly);
             engine = current;
-            keyboard = new(current, () => { pointerMotion.Reset(); buttons = 0; video.Capture = false; RestoreCursor(); });
+            keyboard = new(current, () => { debugLog.Record("capture_released"); pointerMotion.Reset(); buttons = 0; video.Capture = false; RestoreCursor(); });
             keyboard.InputActivity += () => lastInput = Environment.TickCount64;
             current.VideoReceived += unit =>
             {
@@ -224,9 +242,9 @@ internal sealed class MainForm : Form
                 else decoder?.Submit(unit);
             };
             current.SnapshotChanged += snap => Post(() => { if (ReferenceEquals(engine, current)) OnSnapshot(snap); });
-            current.Restarted += () => Post(() => { frameForSession = false; ReleaseCapture(); decoder?.Reset(); });
+            current.Restarted += () => Post(() => { debugLog.Record("helper_restart"); frameForSession = false; ReleaseCapture(); decoder?.Reset(); });
             current.AudioReceived += packet => { if (ReferenceEquals(engine, current)) audio?.Receive(packet); };
-            current.Diagnostic += text => Post(() => error = text);
+            current.Diagnostic += text => Post(() => { debugLog.Record("helper_diagnostic"); error = text; });
             await current.StartAsync();
             IEnumerable<string> ordered = roaming.Order(selected.Addresses, Environment.TickCount64);
             if (preferredAddress is not null) ordered = new[] { preferredAddress }.Concat(ordered.Where(a => a != preferredAddress));
@@ -266,6 +284,7 @@ internal sealed class MainForm : Form
     private async void OnSnapshot(SessionSnapshot snapshot)
     {
         bool changed = phase != snapshot.Phase; phase = snapshot.Phase;
+        if (changed) debugLog.Record("session_phase", new { phase = phase is "connected" or "connecting" or "disconnected" or "auth_failed" or "fatal_error" or "idle" or "other_session" ? phase : "other" });
         if (phase != "connected")
         {
             ReleaseCapture();
@@ -376,7 +395,7 @@ internal sealed class MainForm : Form
         if (down && !rect.Contains(e.X, e.Y)) return;
         if (down && rect.Contains(e.X, e.Y))
         {
-            try { video.Focus(); keyboard?.Capture(device?.ReleaseGesture ?? ReleaseGesture.ControlAlt); }
+            try { video.Focus(); keyboard?.Capture(device?.ReleaseGesture ?? ReleaseGesture.ControlAlt); debugLog.Record("capture_started"); }
             catch (Exception ex) { error = ex.Message; ReleaseCapture(); return; }
         }
         if (keyboard?.Captured != true) return;
@@ -407,13 +426,14 @@ internal sealed class MainForm : Form
     }
     private void TickVideo()
     {
+        Volatile.Write(ref lastUiTick, Stopwatch.GetTimestamp());
         if (rendererLost && watch.Elapsed.TotalSeconds >= nextRendererRetry && video.Width > 0 && video.Height > 0)
         {
             ReleaseCapture();
             try
             {
                 var previous = renderer; renderer = null; previous?.Dispose();
-                renderer = new(video.Handle, video.Width, video.Height); rendererLost = false; frameForSession = false; decoder?.Reset(); error = ""; rendererRecoveries++;
+                renderer = new(video.Handle, video.Width, video.Height, debugLog); rendererLost = false; frameForSession = false; decoder?.Reset(); error = ""; rendererRecoveries++; debugLog.Record("renderer_recovered", new { rendererRecoveries });
             }
             catch (Exception ex) { error = "Renderer recovery: " + ex.Message; nextRendererRetry = watch.Elapsed.TotalSeconds + 2; }
         }
@@ -424,22 +444,32 @@ internal sealed class MainForm : Form
             try
             {
                 long renderStarted = Stopwatch.GetTimestamp();
+                if (debugLog.Enabled) debugLog.Record("present_begin", new { frame.Unit.Timestamp });
                 renderer.Draw(frame); displayed++; if (engine?.RestartCount > 0) displayedAfterRestart++; frameForSession = true; codec = frame.Unit.Codec == 2 ? "H.265" : "H.264"; fullRange = frame.FullRange;
-                presentationWork.Add(Stopwatch.GetElapsedTime(renderStarted).TotalMilliseconds);
+                long presented = Stopwatch.GetTimestamp();
+                if (lastPresent != 0)
+                {
+                    double gap = Stopwatch.GetElapsedTime(lastPresent, presented).TotalMilliseconds;
+                    presentationGap.Add(gap); if (gap >= 250) presentationPauses++;
+                }
+                lastPresent = presented;
+                presentationWork.Add(Stopwatch.GetElapsedTime(renderStarted, presented).TotalMilliseconds);
                 decodedToPresent.Add(Stopwatch.GetElapsedTime(frame.ReadyAt).TotalMilliseconds);
                 if (lastVideoWidth != 0 && (lastVideoWidth != frame.Width || lastVideoHeight != frame.Height)) resolutionChanges++;
                 lastVideoWidth = frame.Width; lastVideoHeight = frame.Height;
                 latency = Math.Max(0, (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1_000_000L - frame.Unit.ReceivedUnixNano) / 1e6);
                 receiptToPresent.Add(latency);
+                if (debugLog.Enabled) debugLog.Record("present_end", new { frame.Unit.Timestamp, displayed, receiptMs = latency, workMs = Stopwatch.GetElapsedTime(renderStarted).TotalMilliseconds,
+                    readyMs = Stopwatch.GetElapsedTime(frame.ReadyAt).TotalMilliseconds, frame.Width, frame.Height, frame.Hardware });
             }
-            catch (Exception ex) { error = "Render: " + ex.Message; rendererLost = true; ReleaseCapture(); }
+            catch (Exception ex) { debugLog.Record("present_error", new { type = ex.GetType().Name, ex.HResult }); error = "Render: " + ex.Message; rendererLost = true; ReleaseCapture(); }
         }
         double now = watch.Elapsed.TotalSeconds;
         if (now - lastFpsTime >= 1) { fps = (displayed - lastDisplayCount) / (now - lastFpsTime); lastDisplayCount = displayed; lastFpsTime = now; }
         sessionMenu.Enabled = engine is not null; qualityMenu.Enabled = engine?.Connected == true && !ViewOnly;
         audioMenu.Enabled = engine?.Connected == true; enableAudioMenu.Enabled = engine?.Connected == true && !ViewOnly;
         foreach (ToolStripItem item in sessionMenu.DropDownItems) if (item.Tag is "control") item.Enabled = engine?.Connected == true && !ViewOnly;
-        status.Text = $"{phase}  |  {codec} {decoder?.Mode}  |  {fps:F1} fps  |  receipt→present {latency:F1} ms  |  {(ViewOnly ? "View only" : !frameForSession ? "Waiting for video" : keyboard?.Captured == true ? "Captured · release " + device?.ReleaseGesture : "Click video to capture")}  {error}";
+        status.Text = $"{(debugLog.Failure is not null ? "LOG ERROR " : debugLog.Enabled ? "LOGGING " : "")}{phase}  |  {codec} {decoder?.Mode}  |  {fps:F1} fps � {presentationPauses} pauses � {decoder?.QueueOverflows ?? 0} resets  |  receipt→present {latency:F1} ms  |  {(ViewOnly ? "View only" : !frameForSession ? "Waiting for video" : keyboard?.Captured == true ? "Captured · release " + device?.ReleaseGesture : "Click video to capture")}  {error}";
         if (diagnosticSeconds > 0 && watch.Elapsed.TotalSeconds >= diagnosticSeconds) Close();
     }
     // Diagnostic only: exercises resize, non-activating minimize/restore and a forced
@@ -455,14 +485,31 @@ internal sealed class MainForm : Form
         else if (stressStep == 5 && t >= 10) { displayedAfterRestore = displayed - stressMark; rendererLost = true; stressMark = displayed; stressStep++; }
         else if (stressStep == 6 && t >= 13) { displayedAfterRecovery = displayed - stressMark; stressStep++; }
     }
+    private void LogHeartbeat()
+    {
+        if (!debugLog.Enabled) return;
+        using var process = Process.GetCurrentProcess();
+        var currentDecoder = decoder;
+        debugLog.Record("heartbeat", new { uiIdleMs = Stopwatch.GetElapsedTime(Volatile.Read(ref lastUiTick)).TotalMilliseconds,
+            displayed = Interlocked.Read(ref displayed), received = currentDecoder is null ? 0 : Interlocked.Read(ref currentDecoder.Received),
+            decoded = currentDecoder is null ? 0 : Interlocked.Read(ref currentDecoder.Decoded),
+            dropped = currentDecoder is null ? 0 : Interlocked.Read(ref currentDecoder.Dropped),
+            overflows = currentDecoder is null ? 0 : Interlocked.Read(ref currentDecoder.QueueOverflows),
+            arrivalPauses = currentDecoder is null ? 0 : Interlocked.Read(ref currentDecoder.ArrivalPauses),
+            decodedPauses = currentDecoder is null ? 0 : Interlocked.Read(ref currentDecoder.DecodedPauses),
+            presentationPauses = Interlocked.Read(ref presentationPauses),
+            inputQueue = engine?.InputQueueTiming, network = engine?.TransportStats,
+            cpuMs = process.TotalProcessorTime.TotalMilliseconds, workingSetBytes = process.WorkingSet64,
+            managedBytes = GC.GetTotalMemory(false), gc0 = GC.CollectionCount(0), gc1 = GC.CollectionCount(1), gc2 = GC.CollectionCount(2) });
+    }
     private async void OnClosing(object? sender, FormClosingEventArgs e)
     {
         if (closing) return;
-        e.Cancel = true; closing = true; timer.Stop(); roamTimer.Stop(); lifetime.Cancel(); NetworkChange.NetworkAddressChanged -= NetworkChanged; ReleaseCapture(); keyboard?.Dispose();
+        e.Cancel = true; closing = true; if (debugHeartbeat is not null) await debugHeartbeat.DisposeAsync(); debugLog.Record("window_closing"); timer.Stop(); roamTimer.Stop(); lifetime.Cancel(); NetworkChange.NetworkAddressChanged -= NetworkChanged; ReleaseCapture(); keyboard?.Dispose();
         foreach (var window in toolWindows.ToArray()) window.Close();
         if (engine is not null) await engine.DisposeAsync();
-        var report = new { connected = phase == "connected", displayed, decoded = decoder?.Decoded, dropped = decoder?.Dropped, decodeErrors = decoder?.Errors, mode = decoder?.Mode, codec, fullRange, videoWidth = lastVideoWidth, videoHeight = lastVideoHeight, resolutionChanges, receiptToPresentMs = latency, receiptToPresent = receiptToPresent.Snapshot(), decodedToPresent = decodedToPresent.Snapshot(), presentationWork = presentationWork.Snapshot(), receiptToDecoded = decoder?.ReceiptToDecoded.Snapshot(), decodeWork = decoder?.DecodeWork.Snapshot(), pointerMovesCoalesced = pointerMotion.Coalesced, inputQueue = engine?.InputQueueTiming, network = engine?.TransportStats, attempts, addressMoves, roamReconnects, addressIndex = device is null ? -1 : Array.IndexOf(device.Addresses, currentAddress), restarts = engine?.RestartCount, displayedAfterRestart, audioPackets = audio?.DecodedPackets, audioSamples = audio?.Samples, audioErrors = audio?.Errors, audioCodec = audio?.Codec, audioPeak = audio?.Peak, stressStep, displayedWhileMinimized, displayedAfterRestore, rendererRecoveries, displayedAfterRecovery, error };
-        decoder?.Dispose(); audio?.Dispose(); renderer?.Dispose(); timer.Dispose(); roamTimer.Dispose(); lifetime.Dispose();
+        var report = new { connected = phase == "connected", displayed, decoded = decoder?.Decoded, dropped = decoder?.Dropped, decodeErrors = decoder?.Errors, mode = decoder?.Mode, codec, fullRange, videoWidth = lastVideoWidth, videoHeight = lastVideoHeight, resolutionChanges, receiptToPresentMs = latency, receiptToPresent = receiptToPresent.Snapshot(), decodedToPresent = decodedToPresent.Snapshot(), presentationWork = presentationWork.Snapshot(), presentationGap = presentationGap.Snapshot(), presentationPauses, receiptToDecoded = decoder?.ReceiptToDecoded.Snapshot(), decodeWork = decoder?.DecodeWork.Snapshot(), receivedUnits = decoder?.Received, queueOverflows = decoder?.QueueOverflows, arrivalPauses = decoder?.ArrivalPauses, decodedPauses = decoder?.DecodedPauses, keyframeRequests = decoder?.KeyframeRequests, arrivalGap = decoder?.ArrivalGap.Snapshot(), decodedGap = decoder?.DecodedGap.Snapshot(), queueWait = decoder?.QueueWait.Snapshot(), pointerMovesCoalesced = pointerMotion.Coalesced, inputQueue = engine?.InputQueueTiming, network = engine?.TransportStats, attempts, addressMoves, roamReconnects, addressIndex = device is null ? -1 : Array.IndexOf(device.Addresses, currentAddress), restarts = engine?.RestartCount, displayedAfterRestart, audioPackets = audio?.DecodedPackets, audioSamples = audio?.Samples, audioErrors = audio?.Errors, audioCodec = audio?.Codec, audioPeak = audio?.Peak, stressStep, displayedWhileMinimized, displayedAfterRestore, rendererRecoveries, displayedAfterRecovery, error };
+        decoder?.Dispose(); audio?.Dispose(); renderer?.Dispose(); await debugLog.DisposeAsync(); timer.Dispose(); roamTimer.Dispose(); lifetime.Dispose();
         if (reportPath is not null) { Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(reportPath))!); await File.WriteAllTextAsync(reportPath, JsonSerializer.Serialize(report)); }
         if (diagnosticSeconds > 0 && (!report.connected || displayed == 0)) Environment.ExitCode = 1;
         if (args.Contains("--window-stress") && (stressStep < 7 || displayedWhileMinimized != 0 || displayedAfterRestore == 0 || rendererRecoveries == 0 || displayedAfterRecovery == 0)) Environment.ExitCode = 1;

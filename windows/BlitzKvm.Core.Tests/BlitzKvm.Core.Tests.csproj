@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><IsTestProject>true</IsTestProject><IsPackable>false</IsPackable></PropertyGroup>
   <ItemGroup>
+    <Compile Include="../BlitzKvm.App/DebugLog.cs" Link="App/DebugLog.cs" />
     <ProjectReference Include="../BlitzKvm.Core/BlitzKvm.Core.csproj" />
     <ProjectReference Include="../BlitzKvm.Harness/BlitzKvm.Harness.csproj" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
