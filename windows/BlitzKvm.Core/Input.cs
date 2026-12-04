@@ -42,23 +42,25 @@ public static class HidKeys
         // Pause has an E1 sequence and PrintScreen has synthetic shift events.
         if (virtualKey == 0x13) return 0x48;
         if (virtualKey == 0x2c) return 0x46;
-        // Some accessibility/input-injection tools report virtual modifiers without a scan code.
-        if (scanCode == 0)
-            return virtualKey switch
-            {
-                0x10 or 0xa0 => 0xe1, 0xa1 => 0xe5,
-                0x11 or 0xa2 => extended ? (byte)0xe4 : (byte)0xe0, 0xa3 => 0xe4,
-                0x12 or 0xa4 => extended ? (byte)0xe6 : (byte)0xe2, 0xa5 => 0xe6,
-                0x5b => 0xe3, 0x5c => 0xe7, _ => 0
-            };
-        if (!extended) return scanCode < Basic.Length ? Basic[scanCode] : (byte)0;
-        return scanCode switch
+        byte usage = scanCode == 0 ? (byte)0 : !extended ? (scanCode < Basic.Length ? Basic[scanCode] : (byte)0) : (byte)(scanCode switch
         {
+            // The low-level hook flags Right Shift and Num Lock as extended although they are not.
+            0x36 => 0xe5, 0x45 => 0x53,
             0x1c => 0x58, 0x1d => 0xe4, 0x35 => 0x54, 0x38 => 0xe6,
             0x47 => 0x4a, 0x48 => 0x52, 0x49 => 0x4b, 0x4b => 0x50,
             0x4d => 0x4f, 0x4f => 0x4d, 0x50 => 0x51, 0x51 => 0x4e,
             0x52 => 0x49, 0x53 => 0x4c, 0x5b => 0xe3, 0x5c => 0xe7, 0x5d => 0x65,
             _ => 0
+        });
+        if (usage != 0) return usage;
+        // No usable scan code (input-injection/accessibility tools, unusual flags): a modifier
+        // must still reach the target and be released, so fall back to its virtual key.
+        return virtualKey switch
+        {
+            0x10 or 0xa0 => 0xe1, 0xa1 => 0xe5,
+            0x11 or 0xa2 => extended ? (byte)0xe4 : (byte)0xe0, 0xa3 => 0xe4,
+            0x12 or 0xa4 => extended ? (byte)0xe6 : (byte)0xe2, 0xa5 => 0xe6,
+            0x5b => 0xe3, 0x5c => 0xe7, _ => 0
         };
     }
 }

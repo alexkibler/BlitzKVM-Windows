@@ -71,9 +71,13 @@ public sealed class CoreTests
     [InlineData(0x1c, false, 0x28)] [InlineData(0x1c, true, 0x58)]
     [InlineData(0x48, false, 0x60)] [InlineData(0x48, true, 0x52)]
     [InlineData(0x1e, false, 4)] [InlineData(0x56, false, 0x64)]
+    [InlineData(0x36, false, 0xe5)] [InlineData(0x36, true, 0xe5)] [InlineData(0x2a, false, 0xe1)]
+    [InlineData(0x45, false, 0x53)] [InlineData(0x45, true, 0x53)]
     public void ExtendedPhysicalKeysDoNotAlias(int scan, bool extended, int hid) => Assert.Equal(hid, HidKeys.FromScanCode((uint)scan, extended));
     [Theory] [InlineData(0xa2, 0xe0)] [InlineData(0xa3, 0xe4)] [InlineData(0xa4, 0xe2)] [InlineData(0xa5, 0xe6)]
+    [InlineData(0xa1, 0xe5)] [InlineData(0xa0, 0xe1)]
     public void InjectedModifiersWithoutScanCodesStillRelease(int virtualKey, int hid) => Assert.Equal(hid, HidKeys.FromScanCode(0, false, (uint)virtualKey));
+    [Fact] public void UnmappedScanCodeFallsBackToModifierVirtualKey() => Assert.Equal(0xe5, HidKeys.FromScanCode(0x7f, true, 0xa1));
     [Fact] public void ReleaseRequiresTheWholeChordAloneAndAllKeysUp()
     {
         var gesture = new CaptureGesture();

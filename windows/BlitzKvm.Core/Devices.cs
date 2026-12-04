@@ -13,6 +13,8 @@ public sealed record Device
     public ReleaseGesture ReleaseGesture { get; init; }
     public bool AutoQuality { get; init; } = true;
     public string? QualityLevel { get; init; }
+    public bool InvertScroll { get; init; }
+    public double ScrollSensitivity { get; init; } = 1;
     public static string NormalizeAddress(string value)
     {
         value = value.Trim();

@@ -106,6 +106,12 @@ is not recorded, so it is not redistributed. Its "latest" URL is mutable; the ha
 check deliberately fails if the content changes.
 No FFmpeg native binaries are committed. See THIRD_PARTY_NOTICES before distribution.
 
+**Scrolling.** Session → Scroll sets **Invert scroll direction** and a sensitivity
+multiplier (0.25x–4x, default 1x). Both are local preferences, saved per device when
+the device is saved; command-line sessions keep them only for that window. Fractional
+trackpad/high-resolution wheel movement accumulates, and reversing direction takes
+effect immediately.
+
 For a direct development connection, pass `--address http://192.168.1.40`.
 The password can be supplied through `BLITZKVM_PASSWORD` (never a command-line
 argument); otherwise the app prompts on authentication failure. CLI connections

@@ -52,7 +52,10 @@ internal sealed class MainForm : Form
     private bool audioEnabled, enableDeviceAudio;
     private VideoRenderer? renderer;
     private byte buttons;
-    private int wheelX, wheelY, attempts;
+    private int attempts;
+    private readonly ScrollAccumulator scroll = new();
+    private readonly ToolStripMenuItem scrollMenu = new("Scroll");
+    private readonly ToolStripMenuItem invertScrollMenu = new("Invert scroll direction");
     private long displayed, lastDisplayCount;
     private int receivedUnits;
     private int lastVideoWidth, lastVideoHeight, resolutionChanges;
@@ -118,6 +121,14 @@ internal sealed class MainForm : Form
         sessionMenu.DropDownItems.Add(audioMenu); sessionMenu.DropDownItems.Add(enableAudioMenu);
         sessionMenu.DropDownItems.Add("Virtual media…", null, (_, _) => ShowTool(e => new MediaForm(e))).Tag = "control";
         sessionMenu.DropDownItems.Add("Serial console…", null, (_, _) => ShowTool(e => new SerialForm(e))).Tag = "control";
+        invertScrollMenu.Click += async (_, _) => await SetScroll(!scroll.Invert, scroll.Sensitivity);
+        scrollMenu.DropDownItems.Add(invertScrollMenu);
+        scrollMenu.DropDownItems.Add(new ToolStripSeparator());
+        scrollMenu.DropDownItems.Add(new ToolStripLabel("Sensitivity") { Enabled = false });
+        foreach (double factor in ScrollAccumulator.Sensitivities)
+            scrollMenu.DropDownItems.Add(new ToolStripMenuItem(factor == 1 ? "1x (default)" : $"{factor:0.##}x", null, async (_, _) => await SetScroll(scroll.Invert, factor)) { Tag = factor });
+        scrollMenu.DropDownOpening += (_, _) => RefreshScrollMenu();
+        sessionMenu.DropDownItems.Add(scrollMenu);
         sessionMenu.DropDownItems.Add("Release capture", null, (_, _) => ReleaseCapture());
         var diagnosticsMenu = new ToolStripMenuItem("Diagnostics");
         loggingMenu.CheckedChanged += (_, _) => debugLog.SetEnabled(loggingMenu.Checked);
@@ -228,6 +239,7 @@ internal sealed class MainForm : Form
             selected = selected with { Addresses = selected.Addresses.Select(Device.NormalizeAddress).ToArray() };
             if (device?.Id != selected.Id) { roaming = new(); pendingPassword = null; enableDeviceAudio = false; }
             device = selected; password = secret; persistDevice = persist;
+            scroll.Invert = selected.InvertScroll; scroll.Sensitivity = selected.ScrollSensitivity; scroll.Reset();
             Text = "BlitzKVM Windows — " + selected.Name;
             var current = new EngineProcess(Value("--engine") ?? Environment.GetEnvironmentVariable("BLITZKVM_ENGINE") ?? Path.Combine(AppContext.BaseDirectory, "blitzkvm-engine.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BlitzKvm", "logs", $"engine-{selected.Id:N}-{windowId:N}.log"), ViewOnly);
@@ -345,6 +357,22 @@ internal sealed class MainForm : Form
         device = device with { AutoQuality = level is null, QualityLevel = level };
         if (persistDevice) { int i = devices.FindIndex(d => d.Id == device.Id); if (i >= 0) devices[i] = device; try { await store.UpdateAsync(device.Id, d => d with { AutoQuality = level is null, QualityLevel = level }); } catch (Exception ex) { error = ex.Message; } }
     }
+    private void RefreshScrollMenu()
+    {
+        invertScrollMenu.Checked = scroll.Invert;
+        foreach (ToolStripItem item in scrollMenu.DropDownItems)
+            if (item is ToolStripMenuItem { Tag: double factor } choice) choice.Checked = factor == scroll.Sensitivity;
+    }
+    // Local preference only: nothing is sent to the device. Saved per device when the device is saved.
+    private async Task SetScroll(bool invert, double sensitivity)
+    {
+        scroll.Invert = invert; scroll.Sensitivity = sensitivity; scroll.Reset(); RefreshScrollMenu();
+        if (device is null) return;
+        var updated = device with { InvertScroll = scroll.Invert, ScrollSensitivity = scroll.Sensitivity }; device = updated;
+        if (!persistDevice) return;
+        int i = devices.FindIndex(d => d.Id == updated.Id); if (i >= 0) devices[i] = devices[i] with { InvertScroll = updated.InvertScroll, ScrollSensitivity = updated.ScrollSensitivity };
+        try { await store.UpdateAsync(updated.Id, d => d with { InvertScroll = updated.InvertScroll, ScrollSensitivity = updated.ScrollSensitivity }); } catch (Exception ex) { error = ex.Message; }
+    }
     private async Task SendCad()
     {
         ReleaseCapture(); var session = engine; if (session?.Connected != true || ViewOnly) return;
@@ -355,7 +383,7 @@ internal sealed class MainForm : Form
     }
     private void ReleaseCapture()
     {
-        pointerMotion.Reset(); keyboard?.Release(); buttons = 0; video.Capture = false; wheelX = wheelY = 0; RestoreCursor();
+        pointerMotion.Reset(); keyboard?.Release(); buttons = 0; video.Capture = false; scroll.Reset(); RestoreCursor();
     }
     private void ShowTool(Func<EngineProcess, Form> create)
     {
@@ -419,10 +447,8 @@ internal sealed class MainForm : Form
         pointerMotion.Flush();
         keyboard.CancelGesture();
         lastInput = Environment.TickCount64;
-        if (horizontal) wheelX += delta; else wheelY += delta;
-        int x = Math.Clamp(wheelX / 120, -127, 127), y = Math.Clamp(wheelY / 120, -127, 127);
-        wheelX -= x * 120; wheelY -= y * 120;
-        if (x != 0 || y != 0) engine.SendInput(Protocol.Wheel((sbyte)y, (sbyte)x));
+        var (x, y) = scroll.Add(delta, horizontal);
+        if (x != 0 || y != 0) engine.SendInput(Protocol.Wheel(y, x));
     }
     private void TickVideo()
     {
@@ -469,7 +495,7 @@ internal sealed class MainForm : Form
         sessionMenu.Enabled = engine is not null; qualityMenu.Enabled = engine?.Connected == true && !ViewOnly;
         audioMenu.Enabled = engine?.Connected == true; enableAudioMenu.Enabled = engine?.Connected == true && !ViewOnly;
         foreach (ToolStripItem item in sessionMenu.DropDownItems) if (item.Tag is "control") item.Enabled = engine?.Connected == true && !ViewOnly;
-        status.Text = $"{(debugLog.Failure is not null ? "LOG ERROR " : debugLog.Enabled ? "LOGGING " : "")}{phase}  |  {codec} {decoder?.Mode}  |  {fps:F1} fps � {presentationPauses} pauses � {decoder?.QueueOverflows ?? 0} resets  |  receipt→present {latency:F1} ms  |  {(ViewOnly ? "View only" : !frameForSession ? "Waiting for video" : keyboard?.Captured == true ? "Captured · release " + device?.ReleaseGesture : "Click video to capture")}  {error}";
+        status.Text = $"{(debugLog.Failure is not null ? "LOG ERROR " : debugLog.Enabled ? "LOGGING " : "")}{phase}  |  {codec} {decoder?.Mode}  |  {fps:F1} fps · {presentationPauses} pauses · {decoder?.QueueOverflows ?? 0} resets  |  receipt→present {latency:F1} ms  |  {(ViewOnly ? "View only" : !frameForSession ? "Waiting for video" : keyboard?.Captured == true ? "Captured · release " + device?.ReleaseGesture : "Click video to capture")}  {error}";
         if (diagnosticSeconds > 0 && watch.Elapsed.TotalSeconds >= diagnosticSeconds) Close();
     }
     // Diagnostic only: exercises resize, non-activating minimize/restore and a forced
