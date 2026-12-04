@@ -112,6 +112,15 @@ try
                 await engine.RunAsync(new("rpc") { Method = "unmountImage" }, cancellation.Token);
                 await engine.RunAsync(new("rpc") { Method = "deleteStorageFile", Params = JsonSerializer.SerializeToElement(new { filename }) }, cancellation.Token);
                 Console.WriteLine("mediaUploadListMountEjectCleanup=passed");
+                // JetKVM audio setting through the engine's rpc pass-through; restores the original value.
+                bool? original = DeviceAudio.Parse(await engine.RunAsync(DeviceAudio.Get(), cancellation.Token)) ?? throw new InvalidDataException("getAudioConfig returned no state");
+                await engine.RunAsync(DeviceAudio.Set(false), cancellation.Token);
+                if (DeviceAudio.Parse(await engine.RunAsync(DeviceAudio.Get(), cancellation.Token)) != false) throw new InvalidDataException("Device audio did not turn off");
+                await engine.RunAsync(DeviceAudio.Set(true), cancellation.Token);
+                bool? turnedOn = DeviceAudio.Parse(await engine.RunAsync(DeviceAudio.Get(), cancellation.Token));
+                await engine.RunAsync(DeviceAudio.Set(original.Value), cancellation.Token);
+                if (DeviceAudio.Parse(await engine.RunAsync(DeviceAudio.Get(), cancellation.Token)) != original) throw new InvalidDataException("Device audio was not restored");
+                Console.WriteLine($"deviceAudioToggle=passed original={original} on={turnedOn}");
                 if (args.Contains("--cancel-upload-test"))
                 {
                     await using (var fixture = new FileStream(image, FileMode.Create)) fixture.SetLength(16 << 20);

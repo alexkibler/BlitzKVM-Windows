@@ -15,6 +15,9 @@ public sealed record Device
     public string? QualityLevel { get; init; }
     public bool InvertScroll { get; init; }
     public double ScrollSensitivity { get; init; } = 1;
+    public bool ReceiveAudio { get; init; }
+    /// <summary>Let the engine turn the JetKVM's audio on when connecting: null until the user decides.</summary>
+    public bool? AutoDeviceAudio { get; init; }
     public static string NormalizeAddress(string value)
     {
         value = value.Trim();

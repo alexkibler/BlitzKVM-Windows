@@ -49,7 +49,8 @@ internal sealed class MainForm : Form
     private KeyboardCapture? keyboard;
     private VideoDecoder? decoder;
     private AudioPlayer? audio;
-    private bool audioEnabled, enableDeviceAudio;
+    private bool audioEnabled, deviceAudioBusy;
+    private bool? deviceAudio; // the JetKVM's own audio setting; null while unknown
     private VideoRenderer? renderer;
     private byte buttons;
     private int attempts;
@@ -73,8 +74,8 @@ internal sealed class MainForm : Form
     private int diagnosticSeconds;
     private readonly ToolStripMenuItem sessionMenu = new("Session");
     private readonly ToolStripMenuItem qualityMenu = new("Quality");
-    private readonly ToolStripMenuItem audioMenu = new("Receive audio") { CheckOnClick = true };
-    private readonly ToolStripMenuItem enableAudioMenu = new("Turn on device audio…");
+    private readonly ToolStripMenuItem audioMenu = new("Receive audio");
+    private readonly ToolStripMenuItem deviceAudioMenu = new("JetKVM audio output");
     private readonly List<Form> toolWindows = [];
     public event Action? NewWindowRequested;
     private bool ViewOnly => args.Contains("--view-only");
@@ -105,20 +106,10 @@ internal sealed class MainForm : Form
         foreach (string level in new[] { "minimal", "low", "balanced", "high", "maximum" })
             qualityMenu.DropDownItems.Add(level, null, async (_, _) => await SetQuality(level));
         sessionMenu.DropDownItems.Add(qualityMenu);
-        audioMenu.Click += async (_, _) =>
-        {
-            ReleaseCapture(); audioEnabled = audioMenu.Checked; audio?.SetEnabled(audioEnabled);
-            await Action(new("setAudio") { Audio = audioEnabled });
-        };
-        enableAudioMenu.Click += async (_, _) =>
-        {
-            ReleaseCapture();
-            if (ViewOnly || device is null) return;
-            if (MessageBox.Show(this, "Turn on the JetKVM's audio setting and reconnect? This changes its saved audio configuration.", "Enable device audio", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            enableDeviceAudio = audioEnabled = audioMenu.Checked = true; audio?.SetEnabled(true);
-            await ConnectDevice(device, password, persistDevice);
-        };
-        sessionMenu.DropDownItems.Add(audioMenu); sessionMenu.DropDownItems.Add(enableAudioMenu);
+        audioMenu.Click += async (_, _) => await SetReceiveAudio(!audioEnabled);
+        deviceAudioMenu.Click += async (_, _) => { if (deviceAudio is { } on) await SetDeviceAudio(!on); };
+        deviceAudioMenu.ToolTipText = "The JetKVM's own audio setting (saved on the device). Receive audio plays it on this PC.";
+        sessionMenu.DropDownItems.Add(audioMenu); sessionMenu.DropDownItems.Add(deviceAudioMenu);
         sessionMenu.DropDownItems.Add("Virtual media…", null, (_, _) => ShowTool(e => new MediaForm(e))).Tag = "control";
         sessionMenu.DropDownItems.Add("Serial console…", null, (_, _) => ShowTool(e => new SerialForm(e))).Tag = "control";
         invertScrollMenu.Click += async (_, _) => await SetScroll(!scroll.Invert, scroll.Sensitivity);
@@ -237,7 +228,12 @@ internal sealed class MainForm : Form
             decoder?.Reset(); frameForSession = false;
             try { renderer?.Clear(); } catch (Exception ex) { error = ex.Message; rendererLost = true; }
             selected = selected with { Addresses = selected.Addresses.Select(Device.NormalizeAddress).ToArray() };
-            if (device?.Id != selected.Id) { roaming = new(); pendingPassword = null; enableDeviceAudio = false; }
+            if (device?.Id != selected.Id)
+            {
+                roaming = new(); pendingPassword = null;
+                audioEnabled = selected.ReceiveAudio || (!persist && args.Contains("--audio")); audio?.SetEnabled(audioEnabled);
+            }
+            deviceAudio = null;
             device = selected; password = secret; persistDevice = persist;
             scroll.Invert = selected.InvertScroll; scroll.Sensitivity = selected.ScrollSensitivity; scroll.Reset();
             Text = "BlitzKVM Windows — " + selected.Name;
@@ -274,7 +270,7 @@ internal sealed class MainForm : Form
                         BaseURL = Device.NormalizeAddress(address), Password = secret, DeviceID = selected.DeviceID, CertSHA256 = selected.CertSHA256,
                         OfferH265 = !args.Contains("--h264"), AutoQuality = !ViewOnly && !args.Contains("--no-quality") && selected.AutoQuality,
                         QualityLevel = ViewOnly || selected.AutoQuality ? null : selected.QualityLevel,
-                        ClientRefresh = false, Audio = audioEnabled, EnableDeviceAudio = !ViewOnly && enableDeviceAudio
+                        ClientRefresh = false, Audio = audioEnabled, EnableDeviceAudio = !ViewOnly && audioEnabled && selected.AutoDeviceAudio == true
                     });
                     var snapshot = await reached.Task.WaitAsync(TimeSpan.FromSeconds(18));
                     if (snapshot.Phase == "connected") return;
@@ -300,9 +296,9 @@ internal sealed class MainForm : Form
         if (phase != "connected")
         {
             ReleaseCapture();
-            if (changed) { frameForSession = false; decoder?.Reset(); audio?.Reset(); }
+            if (changed) { frameForSession = false; decoder?.Reset(); audio?.Reset(); deviceAudio = null; }
         }
-        if (phase == "connected" && changed) error = "";
+        if (phase == "connected" && changed) { error = ""; _ = RefreshDeviceAudio(); }
         if (phase == "connected" && device is not null)
         {
             device = device with { DeviceID = snapshot.DeviceID ?? device.DeviceID, CertSHA256 = snapshot.CertSHA256 ?? device.CertSHA256 };
@@ -367,11 +363,59 @@ internal sealed class MainForm : Form
     private async Task SetScroll(bool invert, double sensitivity)
     {
         scroll.Invert = invert; scroll.Sensitivity = sensitivity; scroll.Reset(); RefreshScrollMenu();
+        await SaveDevice(d => d with { InvertScroll = scroll.Invert, ScrollSensitivity = scroll.Sensitivity });
+    }
+    // Applies a local preference to the current device and, for a saved device, to the store.
+    private async Task SaveDevice(Func<Device, Device> change)
+    {
         if (device is null) return;
-        var updated = device with { InvertScroll = scroll.Invert, ScrollSensitivity = scroll.Sensitivity }; device = updated;
+        device = change(device);
         if (!persistDevice) return;
-        int i = devices.FindIndex(d => d.Id == updated.Id); if (i >= 0) devices[i] = devices[i] with { InvertScroll = updated.InvertScroll, ScrollSensitivity = updated.ScrollSensitivity };
-        try { await store.UpdateAsync(updated.Id, d => d with { InvertScroll = updated.InvertScroll, ScrollSensitivity = updated.ScrollSensitivity }); } catch (Exception ex) { error = ex.Message; }
+        var id = device.Id; int i = devices.FindIndex(d => d.Id == id); if (i >= 0) devices[i] = change(devices[i]);
+        try { await store.UpdateAsync(id, change); } catch (Exception ex) { error = ex.Message; }
+    }
+    private async Task RefreshDeviceAudio()
+    {
+        var session = engine; if (ViewOnly || session?.Connected != true) return;
+        bool? state = DeviceAudio.Parse(await Action(DeviceAudio.Get()));
+        if (ReferenceEquals(session, engine) && session.Connected) deviceAudio = state;
+    }
+    // Receive audio: play the device's audio on this PC (saved per device). If the JetKVM's
+    // own audio is off there is nothing to play, so offer once per device to turn it on.
+    private async Task SetReceiveAudio(bool on)
+    {
+        ReleaseCapture(); audioEnabled = on; audio?.SetEnabled(on);
+        await SaveDevice(d => d with { ReceiveAudio = on });
+        if (on && deviceAudio == false && !ViewOnly && device is not null && device.AutoDeviceAudio != false)
+        {
+            bool turnOn = device.AutoDeviceAudio == true || MessageBox.Show(this,
+                "The JetKVM's own audio output is off, so there is nothing to play.\n\nTurn it on? This changes the JetKVM's saved audio setting. You can turn it off again from Session → JetKVM audio output.",
+                "JetKVM audio is off", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+            if (turnOn) { await SetDeviceAudio(true); return; }
+            await SaveDevice(d => d with { AutoDeviceAudio = false });
+        }
+        if (engine?.Connected == true) await Action(new("setAudio") { Audio = on });
+    }
+    // The JetKVM's own (persisted) audio setting. The user's last choice is remembered per device
+    // so later connections neither turn it back on nor ask again.
+    private async Task SetDeviceAudio(bool on)
+    {
+        var session = engine;
+        if (ViewOnly || session?.Connected != true || device is null || deviceAudioBusy) return;
+        ReleaseCapture(); deviceAudioBusy = true;
+        try
+        {
+            if (await Action(DeviceAudio.Set(on)) is null) return;
+            bool? state = DeviceAudio.Parse(await Action(DeviceAudio.Get()));
+            if (!ReferenceEquals(session, engine)) return;
+            deviceAudio = state;
+            await SaveDevice(d => d with { AutoDeviceAudio = on });
+            if (on && state == false)
+                MessageBox.Show(this, "The JetKVM kept its audio off because its USB audio function is disabled. Turn on audio in the JetKVM's USB device settings, then try again.", "JetKVM audio", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            else if (on && state == true && audioEnabled)
+                await ConnectDevice(device, password, persistDevice); // the device only sends audio to a new connection
+        }
+        finally { deviceAudioBusy = false; }
     }
     private async Task SendCad()
     {
@@ -493,7 +537,9 @@ internal sealed class MainForm : Form
         double now = watch.Elapsed.TotalSeconds;
         if (now - lastFpsTime >= 1) { fps = (displayed - lastDisplayCount) / (now - lastFpsTime); lastDisplayCount = displayed; lastFpsTime = now; }
         sessionMenu.Enabled = engine is not null; qualityMenu.Enabled = engine?.Connected == true && !ViewOnly;
-        audioMenu.Enabled = engine?.Connected == true; enableAudioMenu.Enabled = engine?.Connected == true && !ViewOnly;
+        audioMenu.Enabled = engine?.Connected == true; audioMenu.Checked = audioEnabled;
+        deviceAudioMenu.Enabled = engine?.Connected == true && !ViewOnly && deviceAudio is not null && !deviceAudioBusy; deviceAudioMenu.Checked = deviceAudio == true;
+        deviceAudioMenu.Text = deviceAudio is null && engine?.Connected == true ? (ViewOnly ? "JetKVM audio output (view only)" : "JetKVM audio output (unavailable)") : "JetKVM audio output";
         foreach (ToolStripItem item in sessionMenu.DropDownItems) if (item.Tag is "control") item.Enabled = engine?.Connected == true && !ViewOnly;
         status.Text = $"{(debugLog.Failure is not null ? "LOG ERROR " : debugLog.Enabled ? "LOGGING " : "")}{phase}  |  {codec} {decoder?.Mode}  |  {fps:F1} fps · {presentationPauses} pauses · {decoder?.QueueOverflows ?? 0} resets  |  receipt→present {latency:F1} ms  |  {(ViewOnly ? "View only" : !frameForSession ? "Waiting for video" : keyboard?.Captured == true ? "Captured · release " + device?.ReleaseGesture : "Click video to capture")}  {error}";
         if (diagnosticSeconds > 0 && watch.Elapsed.TotalSeconds >= diagnosticSeconds) Close();

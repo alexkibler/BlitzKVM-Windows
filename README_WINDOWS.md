@@ -122,10 +122,19 @@ quality changes. `--no-quality` permits input without applying stream quality se
 `BLITZKVM_ENGINE` and `BLITZKVM_FFMPEG` override helper/native library locations.
 
 Audio uses Concentus 2.2.3 (Opus), PCMU decoding and NAudio 3.3.0 WASAPI with a
-small independent RTP reorder buffer. Session → Receive audio receives audio
-already enabled on the device; it does not enable the device's audio setting.
-The separate Turn on device audio action explains that change and reconnects
-only after the user chooses it. View-only mode cannot enable device audio.
+small independent RTP reorder buffer. Two toggles in the Session menu:
+
+- **Receive audio** plays the device's audio on this PC. Saved per device.
+- **JetKVM audio output** shows and changes the JetKVM's own (persisted) audio
+  setting, read and set through the engine's `rpc` pass-through
+  (`getAudioConfig`/`setAudioConfig`); the engine stays unmodified. Turning it on
+  reconnects, because the device only sends audio to a new connection. If the
+  JetKVM's USB audio function is off, the firmware keeps audio off and the app says so.
+
+Turning Receive audio on while the JetKVM's audio is off asks once per device
+whether to turn it on. The answer and any later change from the menu are saved,
+so later connections neither turn it back on nor ask again. View-only sessions
+cannot read or change the device setting.
 For diagnostics, `--audio --audio-muted` decodes and sends silence to WASAPI;
 it does not change Windows volume settings. Audio stays off by default.
 
