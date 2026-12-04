@@ -73,3 +73,9 @@ BlitzKVM debug-build window may remain open from that test; it has no real sessi
 The old responsiveness build is left intact. Fresh final package is
 artifacts/app-win-x64-diagnostics; desktop shortcut should target it with verbose
 logging enabled for the user's retest. No real session was stolen during tests.
+
+## December 4 - text encoding, right Shift, scroll settings (#9, #21)
+
+`1020501`: (1) Menu/status mojibake came from two Windows-1252 `·` bytes Codex wrote into MainForm.cs, which made Roslyn decode the whole file as Windows-1252. Fixed; `ScrollTests.WindowsSourcesAreValidUtf8` now fails on any non-UTF-8 Windows source (negative control passed). When editing with PowerShell, write UTF-8 explicitly. (2) Right Shift and Num Lock arrive from WH_KEYBOARD_LL flagged extended; both are mapped now, plus a left/right modifier virtual-key fallback. Needs the user's real-target retest. (3) Session → Scroll: invert + 0.25x–4x sensitivity, per device (#21, created this session).
+74/74 tests on Windows and Linux. Fresh package: `artifacts/app-win-x64-scroll` (minimal FFmpeg; emulator smoke test 87 decoded, 0 errors). The user's client from `artifacts/app-win-x64-diagnostics` was running and left untouched. WSL emulators had stopped; only 8086 was restarted (`.tools/emulator-serve serve --listen <WSL-IP>:8086`).
+Upstream check: `wottpal/blitzkvm` main is still v0.4.3 = our engine pin; nothing new to fold in. Candidate Mac-app features not yet ported: per-device modifier profile (Mac/Windows key swapping), display scaling modes, clipboard sync.
